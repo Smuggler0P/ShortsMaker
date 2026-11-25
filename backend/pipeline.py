@@ -136,10 +136,15 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
                   "text": " ".join(x["text"] for x in segs)}
         timings["captions"] = round(time.time() - t, 1)
 
-        # 4. texts
-        texts = meta_mod.build(clip, video, tr)
+        # 4. texts: built from the moment (comments, chat, speech), unlike hooks/titles already used on the channel
+        hist_key = channel_id or video.get("channel")
+        clip_ref = f"{video['id']}/{key}"
+        texts = meta_mod.build(clip, video, tr, spicy=bool(opts.get("spicy")),
+                               used=meta_mod.history(hist_key, exclude=clip_ref))
         if prev.get("texts") and same_window:          # keep the user's edits
             texts.update({k: v for k, v in prev["texts"].items() if k in ("yt_title", "yt_description", "ig_caption")})
+        if prev.get("hook_pending") and same_window:   # options picked with "New hooks" stay as they were
+            texts["hook_options"] = prev.get("hook_options") or texts["hook_options"]
         # a hook the user typed is kept; an automatic one is regenerated (templates improve)
         hook = clip.get("hook")
         hook_edited = bool(prev.get("hook_edited"))
@@ -147,7 +152,7 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
             hook = prev["hook"] if hook_edited and prev.get("hook") is not None else texts["hook"]
         elif hook != prev.get("hook"):
             hook_edited = True
-        elif not hook_edited:
+        elif not hook_edited and hook != prev.get("hook_pending"):
             hook = texts["hook"]
         if not opts.get("hook", True):
             hook = ""
@@ -209,11 +214,13 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
              "emotion": clip.get("dominant"), "score": clip.get("score"), "cause": clip.get("cause"),
              "layout": r["layout"], "layout_source": how, "det": {**det, "frame_saved": True},
              "hook": hook, "hook_edited": hook_edited, "hook_options": texts.get("hook_options"), "texts": texts,
+             "hook_pending": hook if hook and hook == prev.get("hook_pending") else None,
              "caption_mode": mode, "captions_used": tr.get("mode"), "transcript": tr, "encoder": r["encoder"],
              "source": {k: src.get(k) for k in ("width", "height", "fps", "method", "seconds", "bytes")},
              "safety": safety_info, "manual_blur": manual, "timings": timings, "rendered": int(time.time()), "opts": opts, "posts": prev.get("posts") or {},
              "size_mb": round(short.stat().st_size / 1e6, 1)}
         _write_texts(d, m)
+        meta_mod.remember(hist_key, clip_ref, hook, texts.get("yt_title"))   # later Shorts avoid repeating these
         return m
     finally:
         shutil.rmtree(work, ignore_errors=True)     # the downloaded video never stays on disk
@@ -319,6 +326,33 @@ def record_post(video_id: str, key: str, platform: str, info: dict) -> None:
             return
         m.setdefault("posts", {})[platform] = info
         _write_texts(out_dir(video_id, key), m)
+
+
+def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool, fresh: bool) -> dict:
+    """New hook options + titles for a finished Short (no re-render). fresh=True avoids the current ones too.
+    The hook burned into the video changes only after a re-render; a hook the user typed is not replaced."""
+    with _meta_lock:
+        m = load_meta(video_id, key)
+        if not m:
+            raise FileNotFoundError
+        hist_key = m.get("channel_id") or video.get("channel")
+        clip_ref = f"{video_id}/{key}"
+        used = meta_mod.history(hist_key, exclude=clip_ref)
+        if fresh:
+            used += [m.get("hook") or ""] + list(m.get("hook_options") or []) + [(m.get("texts") or {}).get("yt_title", "")]
+        seed = int(time.time() * 1000) % 1_000_000 if fresh else None
+        texts = meta_mod.build({**clip, "start": m["start"], "end": m["end"]}, video, m.get("transcript"),
+                               seed=seed, spicy=spicy, used=used)
+        m["texts"] = {**(m.get("texts") or {}), **{k: texts[k] for k in
+                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context")}}
+        m["hook_options"] = texts["hook_options"]
+        if not m.get("hook_edited"):
+            m["hook"] = texts["hook"]
+        m["opts"] = {**(m.get("opts") or {}), "spicy": bool(spicy)}
+        m["hook_pending"] = m["hook"]            # shown on the card until the Short is re-rendered
+        _write_texts(out_dir(video_id, key), m)
+        meta_mod.remember(hist_key, clip_ref, m["hook"], m["texts"]["yt_title"])
+        return m
 
 
 def update_texts(video_id: str, key: str, texts: dict) -> dict:

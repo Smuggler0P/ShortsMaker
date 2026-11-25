@@ -475,6 +475,12 @@ function renderShorts(list) {
             <datalist id="hooks-${esc(m.key)}">${(m.hook_options || []).map((h) => `<option value="${esc(h)}">`).join("")}</datalist></label>
           <label>Layout<select class="lay">${layoutOptions(m.layout)}</select></label>
         </div>
+        <div class="bar" style="margin:0">
+          <label class="row" title="Burn word-by-word captions into this Short (applies on Re-render)"><input type="checkbox" class="capon" ${(m.opts || {}).captions === false ? "" : "checked"}> Captions</label>
+          <label class="row" title="Bolder hooks and titles with spicy emojis for this Short"><input type="checkbox" class="spicy" ${(m.opts || {}).spicy ? "checked" : ""}> Spicy 🥵</label>
+          <button class="small" data-act="rewrite" title="Write new hook options and titles from this moment's comments, chat and speech">🔄 New hooks &amp; titles</button>
+          <span class="muted rwinfo" style="font-size:12px">${esc((m.texts || {}).context && (m.texts.context.chat_subject || m.texts.context.game) ? "from: " + [m.texts.context.chat_subject && "chat “" + m.texts.context.chat_subject + "”", m.texts.context.game].filter(Boolean).join(", ") : "")}</span>
+        </div>
         <div class="row2">
           <label>Start (s)<input class="st" type="number" step="0.5" value="${m.start}"></label>
           <label>End (s)<input class="en" type="number" step="0.5" value="${m.end}"></label>
@@ -528,13 +534,30 @@ function renderShorts(list) {
     $$(".caplines input", el).forEach((i) => i.oninput = () => { el.dataset.capsChanged = "1"; });
     $("[data-act=crop]", el).onclick = () => openCrop(m, el);
     $("[data-act=blur]", el).onclick = () => openBlur(m, el);
+    const rewrite = async () => {
+      const b = $("[data-act=rewrite]", el); b.disabled = true;
+      try {
+        const r = await api(`/api/outputs/${SRC.video.id}/${key}/rewrite`, { spicy: $(".spicy", el).checked, fresh: true });
+        if (!r.hook_edited) $(".hook", el).value = r.hook;
+        $(`#hooks-${CSS.escape(key)}`).innerHTML = r.hook_options.map((h) => `<option value="${esc(h)}">`).join("");
+        $(".yt_title", el).value = r.texts.yt_title; $(".yt_description", el).value = r.texts.yt_description;
+        $(".ig_caption", el).value = r.texts.ig_caption;
+        m.hook = r.hook; m.hook_options = r.hook_options; m.texts = r.texts; m.opts = r.opts;
+        $(".rwinfo", el).textContent = r.hook_edited ? "Titles updated (your own hook was kept)."
+          : "New hook - press Re-render to put it on the video. More options in the hook box ▾";
+      } catch (e) { alert(e.message); }
+      b.disabled = false;
+    };
+    $("[data-act=rewrite]", el).onclick = rewrite;
+    $(".spicy", el).onchange = rewrite;
     $("[data-act=post]", el).onclick = () => postShort(m, el);
   });
 }
 
 async function rerender(m, el, extra) {
   const body = { video_id: SRC.video.id, key: m.key, layout: $(".lay", el).value, hook: $(".hook", el).value,
-                 start: Number($(".st", el).value), end: Number($(".en", el).value), options: { ...(m.opts || {}) }, ...extra };
+                 start: Number($(".st", el).value), end: Number($(".en", el).value),
+                 options: { ...(m.opts || {}), captions: $(".capon", el).checked, spicy: $(".spicy", el).checked }, ...extra };
   if (el.dataset.capsChanged) {
     const segs = (m.captions || {}).segments || [];
     body.captions = $$(".caplines input", el).map((i) => ({ ...segs[+i.dataset.i], text: i.value }));

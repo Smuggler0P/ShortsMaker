@@ -29,6 +29,62 @@ def _fake_mp4(seg_sizes, seg_dur=5.0, timescale=1000, ept=2000):
     return head, head + body
 
 
+SPEED_CLIP = {"start": 6061.3, "end": 6104.1, "cause": 6077.0, "dominant": "hype",
+              "top_chat": [{"text": "NIKO", "count": 52}, {"text": "wtf", "count": 44}, {"text": "NIKOOOOO", "count": 37},
+                           {"text": "w", "count": 31}, {"text": "I WAS HERE", "count": 30}],
+              "comments": [{"text": "1:41:16 \nDihhh reveal ☠️", "likes": 28}, {"text": "1:41:00 love you speed", "likes": 90},
+                           {"text": "1:41:20 what the fuck was that", "likes": 50}],
+              "speech_cues": [{"t": 6088.0, "text": "What's up, Paul?"}]}
+SPEED_VIDEO = {"title": "🔴 BEATING GTA 6 RIGHT NOW 100% (FINAL MISSION)", "channel": "IShowSpeed", "id": "OIeLbmyraRQ"}
+
+
+def test_hooks_come_from_the_moment():
+    m = meta.build(SPEED_CLIP, SPEED_VIDEO, {"mode": "en", "segments": []})
+    opts = " | ".join(m["hook_options"])
+    assert "DIHHH REVEAL ☠️" in opts                       # liked viewer comment, timestamp stripped
+    assert "LOVE YOU" not in opts                           # talking to the streamer: not a hook
+    assert "FUCK" not in opts.upper() and "FUCK" not in m["yt_title"].upper()   # no swearing in normal mode
+    assert "NIKO" in opts                                   # NIKO / NIKOOOOO merged into the chat subject
+    assert "I WAS HERE" not in opts                         # pronoun chant is not a subject
+    assert all(meta.has_emoji(h) for h in m["hook_options"]) and len(m["hook_options"]) >= 3
+    assert m["context"] == {"chat_subject": "NIKO", "chat_word": "WTF", "game": "GTA 6"}
+    assert m["yt_title"].endswith("#shorts") and "Gta 6" not in m["yt_title"]
+
+
+def test_hooks_avoid_what_the_channel_already_used():
+    first = meta.build(SPEED_CLIP, SPEED_VIDEO, {"mode": "en", "segments": []})
+    again = meta.build(SPEED_CLIP, SPEED_VIDEO, {"mode": "en", "segments": []},
+                       used=first["hook_options"] + [first["yt_title"]])
+    strip = lambda s: meta._EMOJI_RE.sub("", s).strip()
+    assert strip(again["hook"]) not in [strip(h) for h in first["hook_options"][:1]]
+    assert again["yt_title"] != first["yt_title"]
+
+
+def test_spicy_mode_and_swear_filter():
+    s = meta.build(SPEED_CLIP, SPEED_VIDEO, {"mode": "en", "segments": []}, spicy=True)
+    assert any(e in s["hook"] for e in meta.SPICY_EMOJI) or meta.has_emoji(s["hook"])
+    assert s["spicy"] is True
+    assert meta.clean_ok("THIS GOT NASTY", False) and not meta.clean_ok("WHAT THE FUCK", True)
+    assert not meta.clean_ok("NICE ASS", False) and meta.clean_ok("NICE ASS", True)
+    assert not meta.clean_ok("BHAI TUMARI LEKE CHOD DIYA", True)
+
+
+def test_chat_subject_rules():
+    assert meta.chat_subject([{"text": "50 HRS BRUH RESPECT+", "count": 40}, {"text": "VINI", "count": 20}])[0] == "VINI"
+    assert meta.chat_subject([{"text": "SIT DOWN", "count": 40}, {"text": "lol", "count": 30}]) == (None, "LOL", 0)
+    assert meta.game_name("GTA VI FIRST DAY") == "GTA 6" and meta.game_name("REAL MADRID VS CELTA") == "REAL MADRID"
+
+
+def test_text_history_excludes_the_same_clip(tmp_path, monkeypatch):
+    monkeypatch.setattr(meta, "_HIST_FILE", tmp_path / "h.json")
+    meta.remember("ch1", "vid/r01", "HOOK ONE 🔥", "Title One")
+    meta.remember("ch1", "vid/r02", "HOOK TWO 🔥", "Title Two")
+    assert set(meta.history("ch1")) == {"HOOK ONE 🔥", "Title One", "HOOK TWO 🔥", "Title Two"}
+    assert "HOOK ONE 🔥" not in meta.history("ch1", exclude="vid/r01")     # re-rendering r01 doesn't avoid itself
+    meta.remember("ch1", "vid/r01", "HOOK ONE B", "Title One B")           # replaced, not duplicated
+    assert meta.history("ch1").count("HOOK ONE 🔥") == 0
+
+
 def test_emoji_hook_is_drawn_as_image(tmp_path):
     assert captions.has_emoji("UNEXPECTED SHOWER🥵💦") and not captions.has_emoji("WHAT A GOAL!")
     assert captions._runs("SHOWER🥵💦!") == [(False, "SHOWER"), (True, "🥵💦"), (False, "!")]

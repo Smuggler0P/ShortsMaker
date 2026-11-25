@@ -144,6 +144,7 @@ class Options(BaseModel):
     fps: int = 30
     use_channel_layout: bool = True
     safety: bool = True                # blur exposed nudity (Instagram/YouTube community guidelines)
+    spicy: bool = False                # bolder hooks/titles with spicy emojis (per Short toggle)
     auto_post: dict | None = None      # {"youtube": bool, "instagram": bool, "every_hours": float, "privacy": ...}
 
     def clean(self) -> dict:
@@ -300,6 +301,26 @@ def save_texts(video_id: str, key: str, body: Texts):
     except (FileNotFoundError, ValueError):
         raise HTTPException(404, "Unknown Short")
     return m["texts"]
+
+
+class Rewrite(BaseModel):
+    spicy: bool = False
+    fresh: bool = True          # True: avoid the current hook/titles too ("New hooks")
+
+
+@app.post("/api/outputs/{video_id}/{key}/rewrite")
+def rewrite(video_id: str, key: str, body: Rewrite):
+    """New hook options + YouTube/Instagram texts from the moment's comments, chat and speech (no re-render)."""
+    if not _VID.match(video_id) or not pipeline.load_meta(video_id, key):
+        raise HTTPException(404, "Unknown Short")
+    res = _load_result(video_id)
+    orig = next((c for c in (res or {}).get("clips", []) if pipeline.clip_key(c) == key), None) or {}
+    m = pipeline.load_meta(video_id, key)
+    clip = {**orig, "dominant": m.get("emotion") or orig.get("dominant"), "cause": m.get("cause", orig.get("cause"))}
+    video = _video(res) if res else {**(m.get("video") or {}), "id": video_id}
+    m = pipeline.rewrite_texts(video, clip, video_id, key, body.spicy, body.fresh)
+    return {"hook": m["hook"], "hook_options": m["hook_options"], "hook_edited": bool(m.get("hook_edited")),
+            "texts": m["texts"], "opts": m["opts"]}
 
 
 @app.delete("/api/outputs/{video_id}/{key}")

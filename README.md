@@ -65,13 +65,21 @@ easing so it doesn't jitter), `blur_fit` (default without a webcam), `center`.
 **Adjust webcam / game…** lets you drag the boxes. With *Remember for this channel* ticked, every
 clip from that channel uses them (`data/layouts/<channel_id>.json`).
 
-### Texts (templates for now, no API key)
-* **Hook:** a short excited line the streamer actually said after the moment ("WHAT A GOAL!"),
-  otherwise a template for the clip's emotion, in English or Hinglish ("CHAT PAGAL HO GAYA").
-  Hooks you type are kept on re-render.
-* **YouTube title / description** with a credit line and a link to the moment in the stream, an
-  **Instagram caption**, and hashtags from the stream title ("GTA VI" → #gta6, "REAL MADRID VS
-  CELTA VIGO" → #realmadrid #celtavigo).
+### Texts (built from the moment, no AI model or API key)
+* **Hook options** come from what happened around the moment, best first: a timestamped viewer
+  comment with likes ("DIHHH REVEAL ☠️"), a line the streamer shouted ("WHAT A GOAL!"), what chat
+  spammed ("EVERYONE TYPED NIKO", 'CHAT SPAMMED "WTF"'), then a large template pool per emotion in
+  English or Hinglish (with the streamer, the game and the chat subject). Each gets two emojis.
+* **No repeats:** hooks and titles already used on the same channel (`data/text_history.json`) are
+  pushed down, so a streamer's Shorts don't all say the same thing.
+* **Clickbait YouTube title** ("Niko Made IShowSpeed Lose It 🚀"), a different first line for the
+  **Instagram caption**, a credit line with a link to the moment, and hashtags from the stream title
+  ("GTA VI" → #gta6, "REAL MADRID VS CELTA VIGO" → #realmadrid #celtavigo).
+* **Clean by default:** swearing and slurs are filtered out. **Spicy 🥵** (per Short) switches to
+  bolder lines and spicy emojis, and allows only mild words.
+* On each Short: **🔄 New hooks & titles** writes a fresh set (avoiding the current one); the hook
+  box ▾ lists 5 options; **Captions** turns the burned-in captions on/off. A new hook appears in the
+  video after **Re-render**. Hooks you type yourself are always kept.
 
 ## Posting to YouTube & Instagram
 Nothing is posted unless you press **Post** on a Short, or tick **After rendering, post
