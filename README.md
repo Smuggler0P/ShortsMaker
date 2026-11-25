@@ -65,7 +65,23 @@ easing so it doesn't jitter), `blur_fit` (default without a webcam), `center`.
 **Adjust webcam / game…** lets you drag the boxes. With *Remember for this channel* ticked, every
 clip from that channel uses them (`data/layouts/<channel_id>.json`).
 
-### Texts (built from the moment, no AI model or API key)
+### AI writer (Gemini, optional, free tier)
+With a Gemini API key, Gemini writes each Short's 5 hook options, the clickbait YouTube title, a
+description line, the Instagram line and hashtags, from the clip's transcript, the top chat
+messages, the viewer comments and the hooks already used on the channel. The template writer below
+stays as the backup: no key, Gemini switched off, its free daily limit used up, a network error, or an
+answer that fails our checks (swearing, length, repeats). The credit line and stream link are always
+added by ShortsMaker, never by the model. A re-render keeps Gemini's texts (no new call). Press
+**🔄 New hooks & titles** for a new set.
+
+Setup: [Google AI Studio → API keys](https://aistudio.google.com/apikey) → *Create API key* → in
+ShortsMaker open **Posting accounts → AI writer** and paste it. The key is stored in
+`secrets\gemini.json` only. ShortsMaker lists the models your key can use and picks the newest
+"Flash" model (you can change it there). What is sent to Google per Short: stream title, streamer
+name, the clip's transcript, top chat lines and viewer comments (public data). On the free tier Google
+may use prompts to improve its products.
+
+### Texts (template writer, the backup)
 * **Hook options** come from what happened around the moment, best first: a timestamped viewer
   comment with likes ("DIHHH REVEAL ☠️"), a line the streamer shouted ("WHAT A GOAL!"), what chat
   spammed ("EVERYONE TYPED NIKO", 'CHAT SPAMMED "WTF"'), then a large template pool per emotion in

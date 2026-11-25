@@ -8,7 +8,8 @@ Sources of a hook, best first:
   4. a large template pool per emotion, in English or Hinglish, with the streamer / game / chat subject
 Every candidate gets emojis (normal or spicy) and is scored; candidates that look like hooks / titles
 already used on this channel are pushed down, so Shorts of the same streamer don't repeat themselves.
-Everything stays editable in the UI. An AI writer can be plugged in later in place of build().
+Everything stays editable in the UI. When a Gemini key is set, writer.py writes the texts and these
+templates are the backup (no key, quota used up, network error, or an answer that fails the checks).
 """
 from __future__ import annotations
 

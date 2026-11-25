@@ -24,6 +24,7 @@ import captions
 import layout as layout_mod
 import meta as meta_mod
 import render as render_mod
+import writer
 from fetch import fetch_clip
 from tools import DATA, OUTPUT, WORK
 
@@ -139,8 +140,22 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
         # 4. texts: built from the moment (comments, chat, speech), unlike hooks/titles already used on the channel
         hist_key = channel_id or video.get("channel")
         clip_ref = f"{video['id']}/{key}"
-        texts = meta_mod.build(clip, video, tr, spicy=bool(opts.get("spicy")),
-                               used=meta_mod.history(hist_key, exclude=clip_ref))
+        spicy = bool(opts.get("spicy"))
+        used = meta_mod.history(hist_key, exclude=clip_ref)
+        prev_writer = str((prev.get("texts") or {}).get("writer", ""))
+        if prev.get("texts") and same_window and prev_writer.startswith("gemini") \
+                and bool((prev.get("texts") or {}).get("spicy")) == spicy:
+            # re-render of a Short Gemini already wrote: keep its texts (no new call, the hook stays put)
+            texts = {**prev["texts"], "hook_options": prev.get("hook_options") or [prev.get("hook")],
+                     "hook": prev.get("hook") or (prev.get("hook_options") or [""])[0]}
+        else:
+            texts = meta_mod.build(clip, video, tr, spicy=spicy, used=used)
+            ai = writer.write(clip, video, tr, spicy, used) if opts.get("ai", True) else None
+            if ai:
+                log(f"Texts written by Gemini ({ai['model']})")
+                texts = writer.merge(texts, ai, video, clip)
+            else:
+                texts["writer"] = "templates"
         if prev.get("texts") and same_window:          # keep the user's edits
             texts.update({k: v for k, v in prev["texts"].items() if k in ("yt_title", "yt_description", "ig_caption")})
         if prev.get("hook_pending") and same_window:   # options picked with "New hooks" stay as they were
@@ -273,6 +288,7 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 futures[i] = _DL.submit(fetch_clip, video["url"], float(c["start"]), float(c["end"]),
                                         WORK / f"{video['id']}_{key}")
         prefetch(0)
+        posted = 0                                    # Shorts of this batch already given a posting slot
         for i, c in enumerate(clips):
             prefetch(i + 1)
             _clip_state(jid, i, status="working", message="Downloading...")
@@ -283,11 +299,16 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 m = make_short(video, c, opts, log, prefetched=futures[i])
                 _clip_state(jid, i, status="done", message=f"Done in {m['timings']['total']}s", meta=m)
                 ap = opts.get("auto_post") or {}
+                at_batch = None
+                if ap.get("youtube") or ap.get("instagram"):
+                    at_batch = post_time(ap, m["key"], posted)
+                    posted += 1
                 for platform in ("youtube", "instagram"):
                     if ap.get(platform):
                         try:
                             import publish
-                            at = publish.next_slots(1, float(ap.get("every_hours", 0)), platform=platform)[0]
+                            at = at_batch if at_batch is not None else \
+                                publish.next_slots(1, float(ap.get("every_hours", 0)), platform=platform)[0]
                             publish.enqueue(video["id"], m["key"], platform, at,
                                             {"privacy": ap.get("privacy", "public"), "category": ap.get("category", "gaming")})
                             record_post(video["id"], m["key"], platform, {"status": "queued", "at_planned": int(at)})
@@ -297,6 +318,17 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 traceback.print_exc()
                 _clip_state(jid, i, status="error", message=str(exc)[:400])
         _set(jid, status="done", finished=time.time())
+
+
+def post_time(ap: dict, key: str, n: int) -> float | None:
+    """When this batch's n-th Short (0-based) is posted. A custom time for this Short wins; then
+    start + n x every (start in the past -> now). None = no start given: after what's already queued."""
+    custom = (ap.get("times") or {}).get(key)
+    if custom:
+        return max(time.time(), float(custom))
+    if ap.get("start"):
+        return max(time.time(), float(ap["start"]) + n * float(ap.get("every_hours") or 0) * 3600)
+    return None
 
 
 def list_outputs(video_id: str) -> list[dict]:
@@ -341,10 +373,13 @@ def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool,
         if fresh:
             used += [m.get("hook") or ""] + list(m.get("hook_options") or []) + [(m.get("texts") or {}).get("yt_title", "")]
         seed = int(time.time() * 1000) % 1_000_000 if fresh else None
-        texts = meta_mod.build({**clip, "start": m["start"], "end": m["end"]}, video, m.get("transcript"),
-                               seed=seed, spicy=spicy, used=used)
+        clip = {**clip, "start": m["start"], "end": m["end"]}
+        texts = meta_mod.build(clip, video, m.get("transcript"), seed=seed, spicy=spicy, used=used)
+        ai = writer.write(clip, video, m.get("transcript"), spicy, used, fresh=fresh) if (m.get("opts") or {}).get("ai", True) else None
+        texts = writer.merge(texts, ai, video, clip) if ai else {**texts, "writer": "templates"}
         m["texts"] = {**(m.get("texts") or {}), **{k: texts[k] for k in
-                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context")}}
+                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context", "writer")
+                      if k in texts}}
         m["hook_options"] = texts["hook_options"]
         if not m.get("hook_edited"):
             m["hook"] = texts["hook"]

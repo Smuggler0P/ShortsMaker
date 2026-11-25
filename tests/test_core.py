@@ -85,6 +85,31 @@ def test_text_history_excludes_the_same_clip(tmp_path, monkeypatch):
     assert meta.history("ch1").count("HOOK ONE 🔥") == 0
 
 
+def test_post_times_for_a_batch():
+    import time as _t
+    now = _t.time()
+    start = now + 3600
+    ap = {"start": start, "every_hours": 0.5, "times": {}}
+    assert [round(pipeline.post_time(ap, k, n) - start) for n, k in enumerate(["a", "b", "c"])] == [0, 1800, 3600]
+    assert pipeline.post_time({"times": {}, "every_hours": 3}, "a", 0) is None           # no start: after the queue
+    custom = {"start": start, "every_hours": 1, "times": {"b": now + 7200}}
+    assert round(pipeline.post_time(custom, "b", 5)) == round(now + 7200)                # its own time wins
+    assert pipeline.post_time({"start": now - 99999, "every_hours": 1}, "a", 0) >= now - 1  # past start -> now
+
+
+def test_auto_post_options_are_cleaned():
+    import time as _t
+    import app as appmod
+    now = _t.time()
+    o = appmod.Options(auto_post={"instagram": True, "every_hours": 0.5, "start": now + 600,
+                                  "times": {"r01_0h10m00s": now + 900, "bad key!": now + 900, "r02": now - 99999,
+                                            "r03": "soon"}}).clean()
+    ap = o["auto_post"]
+    assert ap["every_hours"] == 0.5 and round(ap["start"]) == round(now + 600)
+    assert list(ap["times"]) == ["r01_0h10m00s"]                                          # bad / past / junk dropped
+    assert appmod.Options(auto_post={"youtube": False, "instagram": False}).clean()["auto_post"] is None
+
+
 def test_emoji_hook_is_drawn_as_image(tmp_path):
     assert captions.has_emoji("UNEXPECTED SHOWER🥵💦") and not captions.has_emoji("WHAT A GOAL!")
     assert captions._runs("SHOWER🥵💦!") == [(False, "SHOWER"), (True, "🥵💦"), (False, "!")]

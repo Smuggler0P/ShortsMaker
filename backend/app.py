@@ -9,6 +9,7 @@ import gzip
 import json
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from pydantic import BaseModel
 
 import pipeline
 import publish
+import requests
+import writer
 from render import LAYOUT_LABELS, LAYOUTS, encoder
 from tools import DATA, OUTPUT, ROOT
 
@@ -145,13 +148,29 @@ class Options(BaseModel):
     use_channel_layout: bool = True
     safety: bool = True                # blur exposed nudity (Instagram/YouTube community guidelines)
     spicy: bool = False                # bolder hooks/titles with spicy emojis (per Short toggle)
-    auto_post: dict | None = None      # {"youtube": bool, "instagram": bool, "every_hours": float, "privacy": ...}
+    # {"youtube": bool, "instagram": bool, "every_hours": float (0.5 = 30 min), "start": unix|None (first post),
+    #  "times": {clip_key: unix} (custom time per Short), "privacy": ..., "category": ...}
+    auto_post: dict | None = None
 
     def clean(self) -> dict:
         d = self.model_dump()
         ap = d.get("auto_post") or {}
+        now = time.time()
+
+        def when(v):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                return None
+            return v if now - 300 < v < now + 180 * 86400 else None   # past or > 6 months ahead: ignored
+
+        times = {}
+        for k, v in (ap.get("times") or {}).items():
+            if isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", k) and when(v):
+                times[k] = when(v)
         d["auto_post"] = {"youtube": bool(ap.get("youtube")), "instagram": bool(ap.get("instagram")),
                           "every_hours": max(0.0, min(72.0, float(ap.get("every_hours") or 0))),
+                          "start": when(ap.get("start")), "times": times,
                           "privacy": ap.get("privacy") if ap.get("privacy") in ("public", "unlisted", "private") else "public",
                           "category": ap.get("category") if ap.get("category") in publish.YT_CATEGORIES else "gaming"} \
             if (ap.get("youtube") or ap.get("instagram")) else None
@@ -340,7 +359,8 @@ def publish_status():
     ig = publish.instagram_status()
     if ig["connected"]:
         ig["limit"] = publish.instagram_limit()
-    return {"youtube": publish.youtube_status(), "instagram": ig, "categories": list(publish.YT_CATEGORIES)}
+    return {"youtube": publish.youtube_status(), "instagram": ig, "categories": list(publish.YT_CATEGORIES),
+            "writer": writer.status()}
 
 
 class Empty(BaseModel):
@@ -379,6 +399,39 @@ def ig_connect(body: IgConnect):
 @app.post("/api/publish/instagram/disconnect")
 def ig_disconnect(_: Empty):
     publish.instagram_disconnect()
+    return {"ok": True}
+
+
+class WriterConnect(BaseModel):
+    api_key: str
+    model: str | None = None
+
+
+class WriterOptions(BaseModel):
+    enabled: bool | None = None
+    model: str | None = None
+
+
+@app.post("/api/writer/connect")
+def writer_connect(body: WriterConnect):
+    """Store a Gemini API key (secrets/gemini.json) after checking which models it can use."""
+    try:
+        return writer.connect(body.api_key, body.model)
+    except (ValueError, RuntimeError, requests.RequestException) as exc:
+        raise HTTPException(400, str(exc)[:300])
+
+
+@app.post("/api/writer/options")
+def writer_options(body: WriterOptions):
+    try:
+        return writer.set_options(body.enabled, body.model)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/writer/disconnect")
+def writer_disconnect(_: Empty):
+    writer.disconnect()
     return {"ok": True}
 
 

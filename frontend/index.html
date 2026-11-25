@@ -110,6 +110,10 @@
         <b>Instagram</b> <span id="igState" class="muted"></span>
         <div id="igBody" style="margin-top:8px;font-size:13px"></div>
       </div>
+      <div style="grid-column:1 / -1;border-top:1px dashed var(--border);padding-top:10px">
+        <b>AI writer (Gemini)</b> <span id="aiState" class="muted"></span>
+        <div id="aiBody" style="margin-top:8px;font-size:13px"></div>
+      </div>
     </div>
   </details>
 
@@ -149,11 +153,14 @@
         <b style="font-size:13px">After rendering, post automatically:</b>
         <label class="row"><input type="checkbox" id="ap_yt"> YouTube</label>
         <label class="row"><input type="checkbox" id="ap_ig"> Instagram</label>
-        <label class="row">one every <select id="ap_every"><option value="0">0 h (all now)</option><option value="1">1 h</option>
+        <label class="row">Timing <select id="ap_mode"><option value="every" selected>Evenly spaced</option><option value="custom">Custom time per Short</option></select></label>
+        <label class="row ap-every">first post <input type="datetime-local" id="ap_start" title="empty = right after rendering"></label>
+        <label class="row ap-every">then one every <select id="ap_every"><option value="0">0 (all at once)</option><option value="0.5">30 min</option><option value="1">1 h</option>
           <option value="2">2 h</option><option value="3" selected>3 h</option><option value="6">6 h</option><option value="12">12 h</option><option value="24">24 h</option></select></label>
         <label class="row">YouTube <select id="ap_priv"><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
-        <span class="muted" style="font-size:12px">Off = you review each Short and press Post.</span>
+        <span class="muted" style="font-size:12px">Off = you review each Short and press Post. Empty first post = after anything already queued.</span>
       </div>
+      <div id="ap_custom" style="display:none;margin-top:8px;font-size:13px"></div>
       <div class="bar" style="margin-bottom:0;margin-top:14px">
         <button class="primary" id="makeBtn" disabled>Make Shorts</button>
         <span class="muted" id="estimate" style="font-size:12px"></span>
@@ -312,12 +319,37 @@ async function loadAccounts() {
         <li>Paste below (App ID &amp; secret: App settings → Basic). They are stored only on this PC.</li></ol>
        <div class="row2"><input id="ig_app" placeholder="App ID" style="width:140px"><input id="ig_sec" type="password" placeholder="App secret" style="width:160px">
        <input id="ig_tok" type="password" placeholder="User access token" style="flex:1;min-width:160px"><button class="primary small" id="igOn">Connect Instagram</button></div>`;
-  $("#accSummary").textContent = `· YouTube: ${Y.connected ? "connected" : "not connected"} · Instagram: ${I.connected ? "@" + (I.username || "") : "not connected"}`;
+  const A = PUB.writer || {};
+  $("#aiState").innerHTML = A.connected
+    ? (A.enabled ? `<span class="st-done">on · ${esc(A.model || "")}</span>` : `<span style="color:var(--warn)">off (templates only)</span>`)
+    : "not set up (hooks and titles come from templates)";
+  $("#aiBody").innerHTML = A.connected
+    ? `<div class="row2"><label class="row"><input type="checkbox" id="aiEn" ${A.enabled ? "checked" : ""}> Use Gemini for hooks, titles, captions, hashtags</label>
+        <label>Model<select id="aiModel">${(A.models || []).map((m) => `<option ${m === A.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
+        <button class="small" id="aiOff">Remove key</button></div>
+       ${A.last_error ? `<div class="st-error" style="margin-top:4px">Last Gemini error (templates were used): ${esc(A.last_error)}</div>` : ""}
+       <div class="muted" style="margin-top:4px">If Gemini fails or its free daily limit is used up, the template writer takes over automatically.</div>`
+    : `<ol style="margin:0 0 8px;padding-left:18px;line-height:1.6">
+        <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → API keys</a> and sign in with a Google account.</li>
+        <li><b>Create API key</b> (pick or create a project). The free tier needs no card.</li>
+        <li>Copy the key (it starts with <code>AQ.</code> or <code>AIza</code>) and paste it below, <b>only here</b>, never in a chat or screenshot. It is stored only on this PC, in <code>secrets\\gemini.json</code>.</li></ol>
+       <div class="muted" style="margin-bottom:6px">Sent to Google per Short: stream title, streamer name, the clip's transcript, top chat lines and viewer comments (all public). On the free tier Google may use them to improve its products.</div>
+       <div class="row2"><input id="ai_key" type="password" placeholder="Gemini API key (AQ... or AIza...)" style="flex:1;min-width:220px"><button class="primary small" id="aiOn">Connect Gemini</button></div>`;
+  $("#accSummary").textContent = `· YouTube: ${Y.connected ? "connected" : "not connected"} · Instagram: ${I.connected ? "@" + (I.username || "") : "not connected"} · AI writer: ${A.connected && A.enabled ? "Gemini" : "templates"}`;
   if (!Y.connected || !I.connected) $("#accounts").open = $("#accounts").open || (!Y.connected && !I.connected);
   const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
   on("#ytOn", async () => { await api("/api/publish/youtube/connect", {}); pollYT(); });
   on("#ytOff", async () => { if (confirm("Disconnect YouTube?")) { await api("/api/publish/youtube/disconnect", {}); loadAccounts(); } });
   on("#igOff", async () => { if (confirm("Disconnect Instagram?")) { await api("/api/publish/instagram/disconnect", {}); loadAccounts(); } });
+  on("#aiOn", async () => {
+    const b = $("#aiOn"); b.disabled = true; b.textContent = "Checking key...";
+    try { const r = await api("/api/writer/connect", { api_key: $("#ai_key").value }); alert(`Gemini connected (${r.model}).`); }
+    catch (e) { alert(e.message); }
+    loadAccounts();
+  });
+  on("#aiOff", async () => { if (confirm("Remove the Gemini key? Hooks and titles will come from templates.")) { await api("/api/writer/disconnect", {}); loadAccounts(); } });
+  const aiEn = $("#aiEn"); if (aiEn) aiEn.onchange = async () => { await api("/api/writer/options", { enabled: aiEn.checked }); loadAccounts(); };
+  const aiM = $("#aiModel"); if (aiM) aiM.onchange = async () => { await api("/api/writer/options", { model: aiM.value }); loadAccounts(); };
   on("#igOn", async () => {
     try {
       const r = await api("/api/publish/instagram/connect", { app_id: $("#ig_app").value, app_secret: $("#ig_sec").value, user_token: $("#ig_tok").value });
@@ -407,7 +439,38 @@ function renderClips() {
   $("#makeBtn").textContent = n ? `Make ${n} Short${n > 1 ? "s" : ""}` : "Make Shorts";
   const secs = SRC.clips.filter((c) => SEL.has(c.key)).reduce((a, c) => a + (c.end - c.start), 0);
   $("#estimate").textContent = n ? `≈ ${Math.max(1, Math.round((n * 30 + secs * 0.5) / 60))} min · ${Math.round(secs)} s of video (only these parts are downloaded, then deleted)` : "";
+  renderCustomTimes();
 }
+
+// ---------------- posting times (auto-post) ----------------
+const CUSTOM_T = {};                                   // clip key -> "YYYY-MM-DDTHH:MM" the user typed
+const toLocalInput = (d) => { const p = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+const fromLocalInput = (v) => (v ? new Date(v).getTime() / 1000 : null);
+function firstSlot() {                                  // the "first post" box, or the next half hour
+  const s = fromLocalInput($("#ap_start").value);
+  if (s) return new Date(s * 1000);
+  const d = new Date(Date.now() + 30 * 60000); d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0); return d;
+}
+function renderCustomTimes() {
+  const custom = $("#ap_mode").value === "custom";
+  $$(".ap-every").forEach((e) => e.style.display = custom ? "none" : "");
+  const box = $("#ap_custom");
+  box.style.display = custom ? "block" : "none";
+  if (!custom || !SRC) return;
+  const sel = SRC.clips.filter((c) => SEL.has(c.key));
+  const gap = Math.max(0.5, Number($("#ap_every").value) || 3) * 3600000;
+  const t0 = firstSlot().getTime();
+  box.innerHTML = sel.length ? `<b>Post time for each Short</b> <span class="muted">(your local time)</span>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:6px 14px;margin-top:6px">` +
+    sel.map((c, i) => `<label class="row"><span style="width:110px">#${c.rank || ""} ${fmt(c.start)}</span>
+      <input type="datetime-local" data-ct="${esc(c.key)}" value="${esc(CUSTOM_T[c.key] || toLocalInput(new Date(t0 + i * gap)))}"></label>`).join("") +
+    `</div>` : `<span class="muted">Tick the clips above, then set a time for each.</span>`;
+  $$("[data-ct]", box).forEach((inp) => inp.onchange = () => { CUSTOM_T[inp.dataset.ct] = inp.value; });
+}
+$("#ap_mode").onchange = renderCustomTimes;
+$("#ap_start").onchange = renderCustomTimes;
+$("#ap_every").onchange = renderCustomTimes;
 $$("[data-top]").forEach((b) => b.onclick = () => { SEL = new Set(SRC.clips.slice(0, +b.dataset.top).map((c) => c.key)); renderClips(); });
 
 function options() {
@@ -416,14 +479,31 @@ function options() {
            max_words: Number($("#o_words").value), hook: hs >= 0, hook_secs: Math.max(0, hs), fps: Number($("#o_fps").value),
            captions: $("#o_caps").checked, use_channel_layout: $("#o_chan").checked, safety: $("#o_safe").checked,
            auto_post: ($("#ap_yt").checked || $("#ap_ig").checked) ? { youtube: $("#ap_yt").checked, instagram: $("#ap_ig").checked,
-             every_hours: Number($("#ap_every").value), privacy: $("#ap_priv").value } : null };
+             every_hours: Number($("#ap_every").value), privacy: $("#ap_priv").value,
+             start: $("#ap_mode").value === "every" ? fromLocalInput($("#ap_start").value) : null,
+             times: $("#ap_mode").value === "custom"
+               ? Object.fromEntries($$("[data-ct]").map((i) => [i.dataset.ct, fromLocalInput(i.value)]).filter(([, v]) => v)) : {} } : null };
+}
+function describeTiming(ap, n) {
+  if (Object.keys(ap.times || {}).length) {
+    return ":\n" + Object.entries(ap.times).sort((a, b) => a[1] - b[1])
+      .map(([k, t]) => `  ${k}  →  ${new Date(t * 1000).toLocaleString()}`).join("\n");
+  }
+  const gap = ap.every_hours ? (ap.every_hours < 1 ? `${ap.every_hours * 60} min` : `${ap.every_hours} h`) : null;
+  const from = ap.start ? new Date(ap.start * 1000).toLocaleString() : "right after rendering (after anything already queued)";
+  return `, first ${from}` + (gap && n > 1 ? `, then one every ${gap}.` : ".");
 }
 
 $("#makeBtn").onclick = async () => {
   const keys = SRC.clips.filter((c) => SEL.has(c.key)).map((c) => c.key);
   const ap = options().auto_post;
+  if (ap && $("#ap_mode").value === "custom" && Object.keys(ap.times).length < keys.length)
+    return alert("Custom timing: give every ticked Short a date and time (or switch Timing to Evenly spaced).");
+  if (ap && Object.values(ap.times).some((t) => t < Date.now() / 1000 - 60))
+    return alert("One of the custom times is in the past.");
   if (ap && !confirm(`These ${keys.length} Shorts will be POSTED automatically to ${[ap.youtube && "YouTube (" + ap.privacy + ")", ap.instagram && "Instagram"].filter(Boolean).join(" and ")}` +
-      (ap.every_hours ? `, one every ${ap.every_hours} h.` : " right after rendering.") + "\n\nContinue?")) return;
+      describeTiming(ap, keys.length) +
+      (ap.instagram ? "\n\nInstagram posts go out only while ShortsMaker is running." : "") + "\n\nContinue?")) return;
   try { const r = await api("/api/make", { video_id: SRC.video.id, keys, options: options() }); watch(r.job_id); }
   catch (e) { alert(e.message); }
 };
@@ -467,6 +547,7 @@ function renderShorts(list) {
           ${m.emotion ? `<span class="tag"><i class="sw" style="background:var(--${m.emotion})"></i> ${esc(EMO[m.emotion] || m.emotion)}</span>` : ""}
           <span class="tag">${esc((CFG.layouts.find((l) => l.id === m.layout) || {}).label || m.layout)} · ${esc(m.layout_source)}</span>
           <span class="tag">captions: ${esc(m.captions_used || m.caption_mode)}</span>
+          <span class="tag" title="who wrote the hook options, titles and captions">texts: ${esc(String((m.texts || {}).writer || "templates").startsWith("gemini") ? "Gemini" : "templates")}</span>
           <span class="tag" title="download ${tm.download}s · layout ${tm.layout}s · captions ${tm.captions}s · render ${tm.render}s">${tm.total}s · ${m.size_mb} MB</span>
         </div>
         <div class="row2">
@@ -543,8 +624,9 @@ function renderShorts(list) {
         $(".yt_title", el).value = r.texts.yt_title; $(".yt_description", el).value = r.texts.yt_description;
         $(".ig_caption", el).value = r.texts.ig_caption;
         m.hook = r.hook; m.hook_options = r.hook_options; m.texts = r.texts; m.opts = r.opts;
-        $(".rwinfo", el).textContent = r.hook_edited ? "Titles updated (your own hook was kept)."
-          : "New hook - press Re-render to put it on the video. More options in the hook box ▾";
+        const who = String(r.texts.writer || "").startsWith("gemini") ? "Gemini" : "templates (Gemini off or failed)";
+        $(".rwinfo", el).textContent = (r.hook_edited ? "Titles updated (your own hook was kept)."
+          : "New hook - press Re-render to put it on the video. More options in the hook box ▾") + ` · by ${who}`;
       } catch (e) { alert(e.message); }
       b.disabled = false;
     };
