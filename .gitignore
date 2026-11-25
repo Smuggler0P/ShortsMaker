@@ -1,0 +1,19 @@
+# environment (setup.bat creates it)
+.venv/
+__pycache__/
+.pytest_cache/
+
+# login keys for YouTube / Instagram: NEVER commit
+secrets/
+
+# your Shorts, temporary clip downloads, posting queue, channel layouts, imports: personal data
+output/
+work/
+data/
+
+# models are downloaded by setup.bat
+models/
+*.part
+
+# archives / local exports
+*.zip

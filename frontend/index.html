@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShortsMaker — vertical Shorts &amp; Reels from your stream highlights</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --card: #ffffff; --ink: #1d1d1b; --ink-2: #5d5d58; --ink-3: #8a8a84; --border: #e3e2dd;
+    --accent: #3d5afe; --accent-ink: #fff; --ok: #1f8a4c; --err: #c0392b; --warn: #a86b00;
+    --hype: #e0a800; --funny: #2e9d4a; --shock: #d9483b; --sad: #3b82c4; --love: #d0499a; --clip: #7a5af8;
+    font-family: "Segoe UI", system-ui, sans-serif; color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151515; --card: #1f1f1e; --ink: #ecebe6; --ink-2: #b4b3ad; --ink-3: #85847f; --border: #33332f;
+            --accent: #6b80ff; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 16px 24px; border-bottom: 1px solid var(--border); background: var(--card); }
+  header h1 { margin: 0; font-size: 20px; }
+  header .muted { font-size: 13px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 18px 24px 60px; }
+  h2 { font-size: 16px; margin: 26px 0 10px; }
+  .muted { color: var(--ink-3); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  button, .btn { font: inherit; border: 1px solid var(--border); background: var(--card); color: var(--ink); border-radius: 8px;
+           padding: 6px 12px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+  button:hover, .btn:hover { border-color: var(--ink-3); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select, textarea { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; }
+  textarea { width: 100%; resize: vertical; min-height: 70px; font-size: 13px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+  label.row { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); }
+  .sources { display: flex; gap: 10px; flex-wrap: wrap; }
+  .src { display: flex; gap: 10px; align-items: center; width: 330px; padding: 8px; border: 1px solid var(--border); border-radius: 10px;
+         background: var(--card); cursor: pointer; text-align: left; }
+  .src.sel { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+  .src img { width: 96px; height: 54px; object-fit: cover; border-radius: 6px; background: #000; flex: none; }
+  .src .t { font-size: 13px; font-weight: 600; line-height: 1.25; max-height: 2.5em; overflow: hidden; }
+  .src .s { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
+  th { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+  tr.sel td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  tr.made td:first-child::after { content: ""; }
+  .emo { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .chat { color: var(--ink-2); max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; margin-top: 12px; }
+  .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); white-space: nowrap; }
+  .tag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+  #progress .p { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+  #progress .p b { min-width: 110px; }
+  .st-done { color: var(--ok); } .st-error { color: var(--err); } .st-working { color: var(--accent); }
+  .shorts { display: grid; grid-template-columns: repeat(auto-fill, minmax(620px, 1fr)); gap: 14px; }
+  .short { display: grid; grid-template-columns: 270px 1fr; gap: 14px; }
+  .short video { width: 270px; height: 480px; background: #000; border-radius: 10px; display: block; }
+  .short .side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .short h3 { margin: 0; font-size: 15px; }
+  .row2 { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  .row2 input[type=number] { width: 84px; }
+  .copyrow { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink-2); }
+  .small { font-size: 12px; padding: 3px 8px; }
+  .warn { color: var(--warn); }
+  /* crop editor */
+  dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--ink); padding: 16px; max-width: 1020px; }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  .stage { position: relative; width: 960px; max-width: 100%; user-select: none; touch-action: none; }
+  .stage img { width: 100%; display: block; border-radius: 6px; }
+  .box { position: absolute; border: 3px solid; cursor: move; }
+  .box span { position: absolute; top: -24px; left: -3px; font-size: 12px; font-weight: 700; padding: 2px 6px; color: #fff; border-radius: 4px 4px 0 0; }
+  .box .h { position: absolute; width: 16px; height: 16px; background: #fff; border: 2px solid #000; border-radius: 3px; }
+  .box .tl { left: -9px; top: -9px; cursor: nwse-resize; } .box .br { right: -9px; bottom: -9px; cursor: nwse-resize; }
+  .box.cam { border-color: #ff8c1a; } .box.cam span { background: #ff8c1a; }
+  .box.game { border-color: #2fbf5b; } .box.game span { background: #2fbf5b; }
+  /* manual blur editor */
+  .bwrap { display: flex; gap: 16px; align-items: flex-start; }
+  .bstage { position: relative; height: min(72vh, 760px); aspect-ratio: 9 / 16; background: #000; border-radius: 8px;
+            overflow: hidden; user-select: none; touch-action: none; cursor: crosshair; flex: none; }
+  .bstage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+  .bbox { position: absolute; border: 2px solid #ff3b6b; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+          background: rgba(255,59,107,.08); pointer-events: none; }
+  .bbox.off { backdrop-filter: none; -webkit-backdrop-filter: none; border-style: dotted; opacity: .35; background: none; }
+  .bbox.new { border: 2px dashed #ffd400; background: rgba(255,212,0,.12); }
+  .bside { display: flex; flex-direction: column; gap: 10px; min-width: 300px; }
+  .blist { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow: auto; font-size: 13px; }
+  .blist div { display: flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+  .blist div.on { border-color: #ff3b6b; }
+  .empty { padding: 30px; text-align: center; color: var(--ink-3); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ShortsMaker</h1>
+  <span class="muted">StreamClipper highlights → vertical Shorts &amp; Reels with captions, posted to YouTube &amp; Instagram.</span>
+  <span class="muted" id="enc" style="margin-left:auto"></span>
+</header>
+<main>
+  <details class="card" id="accounts" style="margin-top:16px">
+    <summary style="cursor:pointer;font-weight:600">Posting accounts <span class="muted" id="accSummary" style="font-weight:400;font-size:13px"></span></summary>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:12px">
+      <div>
+        <b>YouTube</b> <span id="ytState" class="muted"></span>
+        <div id="ytBody" style="margin-top:8px;font-size:13px"></div>
+      </div>
+      <div>
+        <b>Instagram</b> <span id="igState" class="muted"></span>
+        <div id="igBody" style="margin-top:8px;font-size:13px"></div>
+      </div>
+    </div>
+  </details>
+
+  <h2>1 · Pick a stream</h2>
+  <div class="bar">
+    <span class="muted" style="font-size:13px">Streams analyzed in StreamClipper show up here automatically.</span>
+    <label class="btn small" style="flex-direction:row;margin-left:auto">Import StreamClipper JSON
+      <input type="file" id="importFile" accept=".json,application/json" hidden></label>
+  </div>
+  <div class="sources" id="sources"><div class="muted">Loading…</div></div>
+
+  <div id="pick" style="display:none">
+    <h2>2 · Choose clips <span class="muted" id="pickInfo" style="font-weight:400;font-size:13px"></span></h2>
+    <div class="card">
+      <div class="bar" style="margin-top:0">
+        <button class="small" data-top="3">Top 3</button><button class="small" data-top="5">Top 5</button>
+        <button class="small" data-top="10">Top 10</button><button class="small" data-top="0">None</button>
+        <span class="muted" style="font-size:12px">or tick any clips · ranked by StreamClipper's score</span>
+      </div>
+      <table><thead><tr><th></th><th>#</th><th>Time</th><th>Length</th><th>Emotion</th><th>Score</th><th>Found by</th><th>Chat said</th><th></th></tr></thead>
+        <tbody id="clips"></tbody></table>
+      <div class="opts">
+        <label>Layout<select id="o_layout"><option value="auto">Auto (detect webcam &amp; game)</option></select></label>
+        <label>Caption language<select id="o_mode">
+          <option value="auto">Auto (English, or Hinglish for Indian streamers)</option>
+          <option value="en">English</option><option value="hinglish">Hinglish (Roman letters)</option>
+          <option value="native">Spoken language as-is</option></select></label>
+        <label>Caption size<select id="o_size"><option value="96">Medium</option><option value="112" selected>Large</option><option value="130">Extra large</option></select></label>
+        <label>Words on screen<select id="o_words"><option value="1">1 (punchy)</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select></label>
+        <label>Hook text shown<select id="o_hooks"><option value="3.5" selected>First 3.5 s</option><option value="6">First 6 s</option><option value="0">Whole clip</option><option value="-1">Off</option></select></label>
+        <label>Frame rate<select id="o_fps"><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label>
+        <label class="row"><input type="checkbox" id="o_caps" checked> Burn in captions</label>
+        <label class="row"><input type="checkbox" id="o_chan" checked> Use layout saved for this channel</label>
+        <label class="row"><input type="checkbox" id="o_safe" checked> Blur nudity (safety scan)</label>
+      </div>
+      <div class="bar" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
+        <b style="font-size:13px">After rendering, post automatically:</b>
+        <label class="row"><input type="checkbox" id="ap_yt"> YouTube</label>
+        <label class="row"><input type="checkbox" id="ap_ig"> Instagram</label>
+        <label class="row">one every <select id="ap_every"><option value="0">0 h (all now)</option><option value="1">1 h</option>
+          <option value="2">2 h</option><option value="3" selected>3 h</option><option value="6">6 h</option><option value="12">12 h</option><option value="24">24 h</option></select></label>
+        <label class="row">YouTube <select id="ap_priv"><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
+        <span class="muted" style="font-size:12px">Off = you review each Short and press Post.</span>
+      </div>
+      <div class="bar" style="margin-bottom:0;margin-top:14px">
+        <button class="primary" id="makeBtn" disabled>Make Shorts</button>
+        <span class="muted" id="estimate" style="font-size:12px"></span>
+      </div>
+    </div>
+    <div id="progressWrap" style="display:none">
+      <h2>Progress</h2>
+      <div class="card" id="progress"></div>
+    </div>
+    <h2>3 · Your Shorts <span class="muted" id="outInfo" style="font-weight:400;font-size:13px"></span></h2>
+    <div class="shorts" id="shorts"></div>
+  </div>
+  <h2>Posting queue <span class="muted" style="font-weight:400;font-size:13px">· scheduled Instagram posts go out only while ShortsMaker is running; YouTube schedules are kept by YouTube itself</span></h2>
+  <div class="card" id="queue"><span class="muted">Nothing queued.</span></div>
+</main>
+
+<dialog id="cropDlg">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <b>Adjust webcam &amp; game areas</b>
+    <span class="muted" style="font-size:12px">Drag a box to move it, drag its white corners to resize.</span>
+  </div>
+  <div class="stage" id="stage"><img id="cropImg" alt="frame from the clip"></div>
+  <div class="bar">
+    <label class="row"><input type="checkbox" id="cropCam" checked> This stream has a webcam</label>
+    <label class="row"><input type="checkbox" id="cropRemember" checked> Remember for this channel</label>
+    <span style="margin-left:auto"></span>
+    <button id="cropCancel">Cancel</button><button class="primary" id="cropApply">Re-render with these areas</button>
+  </div>
+</dialog>
+
+<dialog id="blurDlg">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <b>Blur by hand</b>
+    <span class="muted" style="font-size:12px">Go to the moment, drag a box on the video, set start/end, Add. Re-render applies them.</span>
+  </div>
+  <div class="bwrap">
+    <div class="bstage" id="bStage"><video id="bVid" preload="auto" playsinline muted></video></div>
+    <div class="bside">
+      <div class="bar" style="margin:0">
+        <button class="small" id="bPlay">▶ Play</button>
+        <button class="small" id="bBack">◀ 0.5 s</button><button class="small" id="bFwd">0.5 s ▶</button>
+        <b id="bTime" style="font-variant-numeric:tabular-nums">0.0 s</b>
+      </div>
+      <input type="range" id="bSeek" min="0" max="1" step="0.05" value="0" style="width:100%">
+      <div class="row2">
+        <label>Start (s)<input type="number" id="bS" step="0.1" min="0" style="width:90px"></label>
+        <button class="small" id="bSnow" title="start = current time">= now</button>
+        <label>End (s)<input type="number" id="bE" step="0.1" min="0" style="width:90px"></label>
+        <button class="small" id="bEnow" title="end = current time">= now</button>
+      </div>
+      <div class="bar" style="margin:0">
+        <button class="small" id="bTop" title="the whole top half (game) of the Short">Whole top half</button>
+        <button class="small" id="bFull">Whole frame</button>
+        <button class="primary small" id="bAdd">Add blur</button>
+      </div>
+      <div class="muted" style="font-size:12px" id="bHint">Drag on the video to draw a box.</div>
+      <div id="bSus" style="font-size:12px"></div>
+      <b style="font-size:13px">Blurs on this Short</b>
+      <div class="blist" id="bList"></div>
+      <div class="bar" style="margin-top:auto">
+        <span style="margin-left:auto"></span>
+        <button id="bCancel">Cancel</button><button class="primary" id="bApply">Re-render with these blurs</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const EMO = { hype: "Hype", funny: "Funny", shock: "Shock", sad: "Sad", love: "Wholesome", clip: "Clip request" };
+let CFG = { layouts: [] }, SRC = null, SEL = new Set(), JOB = null, CROP = null;
+
+async function api(path, body, method) {
+  const opt = body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  if (method === "DELETE") opt.method = "DELETE";
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+
+let PUB = { youtube: {}, instagram: {} };
+const when = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+function postState(m) {
+  const P = m.posts || {};
+  const name = { youtube: "YouTube", instagram: "Instagram" };
+  const parts = Object.entries(P).map(([pl, p]) => {
+    if (p.status === "done") return `<span class="st-done">✓ ${name[pl]}</span>${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener">open</a>` : ""}`;
+    if (p.status === "scheduled") return `<span class="st-done">⏱ ${name[pl]} goes public ${esc(p.publish_at || "")}</span>${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener">open</a>` : ""}`;
+    if (p.status === "queued") return `<span class="st-working">… ${name[pl]} queued${p.at_planned ? " for " + when(p.at_planned) : ""}</span>`;
+    if (p.status === "error") return `<span class="st-error">✗ ${name[pl]}: ${esc(p.error || "failed")}</span>`;
+    return `<span class="muted">${name[pl]}: ${esc(p.status)}</span>`;
+  });
+  return parts.length ? parts.join(" &nbsp;·&nbsp; ") : `<span class="muted">Not posted yet.</span>`;
+}
+
+async function postShort(m, el) {
+  const platforms = [$(".p_yt", el).checked && "youtube", $(".p_ig", el).checked && "instagram"].filter(Boolean);
+  if (!platforms.length) return alert("Tick YouTube and/or Instagram.");
+  const atVal = $(".p_at", el).value;
+  const at = atVal ? new Date(atVal).getTime() / 1000 : null;
+  const already = platforms.filter((p) => ["done", "scheduled", "queued"].includes(((m.posts || {})[p] || {}).status));
+  let force = false;
+  if (already.length) {
+    if (!confirm(`Already posted/queued on ${already.join(" & ")}. Post AGAIN?`)) return;
+    force = true;
+  }
+  const t = $(".yt_title", el).value;
+  if (!confirm(`Post "${t}" to ${platforms.join(" & ")}${at ? " at " + new Date(at * 1000).toLocaleString() : " now"}?`)) return;
+  await api(`/api/outputs/${SRC.video.id}/${m.key}/texts`, { yt_title: t, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
+  try {
+    const body = { video_id: SRC.video.id, key: m.key, platforms, at, privacy: $(".p_priv", el).value, force };
+    let r;
+    try { r = await api("/api/post", body); }
+    catch (e) { r = { queued: [], errors: String(e.message).split(" · ") }; }   // nothing queued => HTTP 400
+    const dup = (r.errors || []).filter((x) => /Already (done|queued|posting|scheduled)/.test(x));
+    if (dup.length && !force) {
+      // the queue remembers an earlier post the card doesn't show (e.g. a later failed try overwrote it)
+      if (confirm(`${dup.join("\n")}\n\nInstagram may have removed that post. Post this Short AGAIN?`)) {
+        r = await api("/api/post", { ...body, platforms: platforms.filter((p) => dup.some((x) => x.includes(p))), force: true });
+      } else { r = { ...r, errors: (r.errors || []).filter((x) => !dup.includes(x)) }; }
+    }
+    if (r.errors && r.errors.length) alert(r.errors.join("\n"));
+    refreshQueue(true);
+  } catch (e) { alert(e.message); }
+}
+
+async function loadAccounts() {
+  PUB = await api("/api/publish/status");
+  const Y = PUB.youtube, I = PUB.instagram;
+  $("#ytState").innerHTML = (Y.connected ? `<span class="st-done">connected${Y.channel ? " · " + esc(Y.channel) : ""}</span>` : (Y.connecting ? "signing in…" : "not connected"))
+    + (Y.paused_until ? ` <span style="color:var(--warn)">· daily upload limit reached, uploads wait until ${new Date(Y.paused_until * 1000).toLocaleString()}</span>` : "");
+  $("#ytBody").innerHTML = Y.connected
+    ? `<button class="small" id="ytOff">Disconnect</button> <span class="muted">Uploads as Shorts (vertical, under 3 min). 100 uploads/day.</span>`
+    : (!Y.client_secret
+      ? `<ol style="margin:0;padding-left:18px;line-height:1.6">
+          <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>, create a project.</li>
+          <li>APIs &amp; Services → Library → enable <b>YouTube Data API v3</b>.</li>
+          <li>OAuth consent screen → External → add yourself as test user → then <b>Publish app</b> (otherwise sign-in expires every 7 days).</li>
+          <li>Credentials → Create OAuth client ID → <b>Desktop app</b> → Download JSON.</li>
+          <li>Save it as <code>${esc(CFG.client_secret_path || "secrets\\client_secret.json")}</code>, then reload this page.</li></ol>`
+      : `<button class="primary small" id="ytOn">Connect YouTube</button> <span class="muted">Opens Google sign-in in your browser.</span>${Y.error ? `<div class="st-error">${esc(Y.error)}</div>` : ""}`);
+  $("#igState").innerHTML = I.connected ? `<span class="st-done">connected · @${esc(I.username || "")}</span>` : "not connected";
+  $("#igBody").innerHTML = I.connected
+    ? `<button class="small" id="igOff">Disconnect</button> <span class="muted">Page: ${esc(I.page || "")}${I.limit ? ` · ${I.limit.quota_usage ?? 0} posts in last 24 h (limit ${(I.limit.config || {}).quota_total ?? 100})` : ""}</span>`
+    : `<ol style="margin:0 0 8px;padding-left:18px;line-height:1.6">
+        <li>Instagram must be a <b>Business or Creator</b> account linked to a <b>Facebook Page</b>.</li>
+        <li><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">Meta for Developers</a> → Create app (Business) → add <b>Facebook Login for Business</b>.</li>
+        <li><a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener">Graph API Explorer</a> → pick your app → User token with
+          <code>instagram_basic, instagram_content_publish, pages_show_list, pages_read_engagement, business_management</code> → Generate.</li>
+        <li>Paste below (App ID &amp; secret: App settings → Basic). They are stored only on this PC.</li></ol>
+       <div class="row2"><input id="ig_app" placeholder="App ID" style="width:140px"><input id="ig_sec" type="password" placeholder="App secret" style="width:160px">
+       <input id="ig_tok" type="password" placeholder="User access token" style="flex:1;min-width:160px"><button class="primary small" id="igOn">Connect Instagram</button></div>`;
+  $("#accSummary").textContent = `· YouTube: ${Y.connected ? "connected" : "not connected"} · Instagram: ${I.connected ? "@" + (I.username || "") : "not connected"}`;
+  if (!Y.connected || !I.connected) $("#accounts").open = $("#accounts").open || (!Y.connected && !I.connected);
+  const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+  on("#ytOn", async () => { await api("/api/publish/youtube/connect", {}); pollYT(); });
+  on("#ytOff", async () => { if (confirm("Disconnect YouTube?")) { await api("/api/publish/youtube/disconnect", {}); loadAccounts(); } });
+  on("#igOff", async () => { if (confirm("Disconnect Instagram?")) { await api("/api/publish/instagram/disconnect", {}); loadAccounts(); } });
+  on("#igOn", async () => {
+    try {
+      const r = await api("/api/publish/instagram/connect", { app_id: $("#ig_app").value, app_secret: $("#ig_sec").value, user_token: $("#ig_tok").value });
+      alert(`Connected @${r.username} (Page: ${r.page})`); loadAccounts(); if (SRC) renderShorts(SRC.outputs);
+    } catch (e) { alert(e.message); }
+  });
+}
+async function pollYT() {
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const s = await api("/api/publish/status");
+    if (!s.youtube.connecting) break;
+  }
+  await loadAccounts(); if (SRC) renderShorts(SRC.outputs);
+}
+
+let QTIMER = null;
+async function refreshQueue(soon) {
+  const q = await api("/api/queue");
+  const name = { youtube: "YouTube", instagram: "Instagram" };
+  $("#queue").innerHTML = q.length ? `<table><thead><tr><th>When</th><th>Where</th><th>Short</th><th>Status</th><th></th></tr></thead><tbody>` +
+    q.map((it) => `<tr><td>${when(it.at)}</td><td>${name[it.platform]}</td><td>${esc(it.video_id)} · ${esc(it.key)}</td>
+      <td class="st-${it.status === "done" || it.status === "scheduled" ? "done" : it.status === "error" ? "error" : "working"}">${esc(it.status)}${it.message ? " · " + esc(it.message) : ""}
+        ${it.result && it.result.url ? ` <a href="${esc(it.result.url)}" target="_blank" rel="noopener">open</a>` : ""}</td>
+      <td>${it.status === "queued" ? `<button class="small" data-cancel="${esc(it.id)}">Cancel</button>` : ""}</td></tr>`).join("") + `</tbody></table>`
+    : `<span class="muted">Nothing queued.</span>`;
+  $$("[data-cancel]").forEach((b) => b.onclick = async () => { await api("/api/queue/cancel", { id: b.dataset.cancel }); refreshQueue(true); });
+  const active = q.some((it) => it.status === "queued" || it.status === "posting");
+  clearTimeout(QTIMER);
+  if (active || soon) QTIMER = setTimeout(async () => {
+    await refreshQueue(false);
+    if (SRC) { SRC = await api(`/api/sources/${encodeURIComponent(SRC.video.id)}`); renderShorts(SRC.outputs); }
+  }, active ? 5000 : 3000);
+}
+
+async function init() {
+  CFG = await api("/api/config");
+  $("#enc").textContent = CFG.encoder === "h264_qsv" ? "Encoder: Intel Quick Sync (GPU)" : "Encoder: CPU (libx264)";
+  $("#o_layout").innerHTML += CFG.layouts.map((l) => `<option value="${l.id}">${esc(l.label)}</option>`).join("");
+  await loadAccounts().catch(() => {});
+  refreshQueue(false).catch(() => {});
+  await loadSources();
+  const v = new URLSearchParams(location.search).get("v");
+  if (v) openSource(v);
+}
+
+async function loadSources() {
+  const list = await api("/api/sources");
+  $("#sources").innerHTML = list.length ? list.map((s) => `
+    <button class="src" data-id="${esc(s.id)}">
+      <img src="${esc(s.thumbnail || `https://i.ytimg.com/vi/${s.id}/mqdefault.jpg`)}" alt="">
+      <div><div class="t">${esc(s.title || s.id)}</div>
+      <div class="s">${esc(s.channel || "")} · ${s.clips} clips${s.made ? ` · <b>${s.made} Shorts made</b>` : ""}${s.from === "imported" ? " · imported" : ""}</div></div>
+    </button>`).join("") : `<div class="muted">No StreamClipper results found in ${esc(CFG.streamclipper_data)}. Analyze a stream there, or import its JSON.</div>`;
+  $$(".src").forEach((b) => b.onclick = () => openSource(b.dataset.id));
+  if (SRC) $$(".src").forEach((b) => b.classList.toggle("sel", b.dataset.id === SRC.video.id));
+}
+
+async function openSource(id) {
+  SRC = await api(`/api/sources/${encodeURIComponent(id)}`);
+  history.replaceState(null, "", `?v=${encodeURIComponent(id)}`);
+  $$(".src").forEach((b) => b.classList.toggle("sel", b.dataset.id === id));
+  $("#pick").style.display = "block";
+  $("#pickInfo").textContent = `· ${SRC.video.title || ""} · ${SRC.video.channel || ""}`;
+  SEL = new Set(SRC.clips.slice(0, 3).map((c) => c.key).filter((k) => !SRC.outputs.some((o) => o.key === k)));
+  renderClips(); renderShorts(SRC.outputs);
+}
+
+function renderClips() {
+  const made = new Set(SRC.outputs.map((o) => o.key));
+  $("#clips").innerHTML = SRC.clips.map((c) => {
+    const e = c.dominant;
+    return `<tr class="${SEL.has(c.key) ? "sel" : ""}">
+      <td><input type="checkbox" data-k="${esc(c.key)}" ${SEL.has(c.key) ? "checked" : ""}></td>
+      <td>${c.rank ?? ""}</td>
+      <td><a href="${esc(SRC.video.url)}&t=${Math.floor(c.start)}s" target="_blank" rel="noopener">${esc(c.start_fmt || fmt(c.start))}</a></td>
+      <td>${Math.round(c.end - c.start)} s</td>
+      <td>${e ? `<span class="emo"><i class="sw" style="background:var(--${e})"></i>${esc(EMO[e] || e)}</span>` : `<span class="muted">—</span>`}</td>
+      <td>${c.score != null ? Math.round(c.score) : ""}</td>
+      <td>${(c.sources || []).map((s) => `<span class="tag">${esc(s)}</span>`).join(" ")}</td>
+      <td class="chat" title="${esc((c.top_chat || []).map((t) => t.text).join(" · "))}">${esc((c.top_chat || []).slice(0, 3).map((t) => t.text).join(" · "))}</td>
+      <td>${made.has(c.key) ? `<span class="tag ok">made</span>` : ""}</td></tr>`;
+  }).join("");
+  $$("#clips input").forEach((i) => i.onchange = () => { i.checked ? SEL.add(i.dataset.k) : SEL.delete(i.dataset.k); renderClips(); });
+  const n = SEL.size;
+  $("#makeBtn").disabled = !n;
+  $("#makeBtn").textContent = n ? `Make ${n} Short${n > 1 ? "s" : ""}` : "Make Shorts";
+  const secs = SRC.clips.filter((c) => SEL.has(c.key)).reduce((a, c) => a + (c.end - c.start), 0);
+  $("#estimate").textContent = n ? `≈ ${Math.max(1, Math.round((n * 30 + secs * 0.5) / 60))} min · ${Math.round(secs)} s of video (only these parts are downloaded, then deleted)` : "";
+}
+$$("[data-top]").forEach((b) => b.onclick = () => { SEL = new Set(SRC.clips.slice(0, +b.dataset.top).map((c) => c.key)); renderClips(); });
+
+function options() {
+  const hs = Number($("#o_hooks").value);
+  return { layout: $("#o_layout").value, caption_mode: $("#o_mode").value, caption_size: Number($("#o_size").value),
+           max_words: Number($("#o_words").value), hook: hs >= 0, hook_secs: Math.max(0, hs), fps: Number($("#o_fps").value),
+           captions: $("#o_caps").checked, use_channel_layout: $("#o_chan").checked, safety: $("#o_safe").checked,
+           auto_post: ($("#ap_yt").checked || $("#ap_ig").checked) ? { youtube: $("#ap_yt").checked, instagram: $("#ap_ig").checked,
+             every_hours: Number($("#ap_every").value), privacy: $("#ap_priv").value } : null };
+}
+
+$("#makeBtn").onclick = async () => {
+  const keys = SRC.clips.filter((c) => SEL.has(c.key)).map((c) => c.key);
+  const ap = options().auto_post;
+  if (ap && !confirm(`These ${keys.length} Shorts will be POSTED automatically to ${[ap.youtube && "YouTube (" + ap.privacy + ")", ap.instagram && "Instagram"].filter(Boolean).join(" and ")}` +
+      (ap.every_hours ? `, one every ${ap.every_hours} h.` : " right after rendering.") + "\n\nContinue?")) return;
+  try { const r = await api("/api/make", { video_id: SRC.video.id, keys, options: options() }); watch(r.job_id); }
+  catch (e) { alert(e.message); }
+};
+
+async function watch(jobId) {
+  JOB = jobId;
+  $("#progressWrap").style.display = "block";
+  $("#makeBtn").disabled = true;
+  while (JOB === jobId) {
+    const j = await api(`/api/jobs/${jobId}`);
+    $("#progress").innerHTML = j.clips.map((c) => `<div class="p"><b>${c.rank ? "#" + c.rank : ""} ${fmt(c.start)}</b>
+      <span class="st-${c.status}">${esc(c.status === "waiting" ? "waiting…" : c.message || c.status)}</span></div>`).join("");
+    if (j.status === "done") {
+      SRC = await api(`/api/sources/${encodeURIComponent(SRC.video.id)}`);
+      renderClips(); renderShorts(SRC.outputs); loadSources();
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  $("#makeBtn").disabled = !SEL.size;
+}
+
+function layoutOptions(cur) {
+  return CFG.layouts.map((l) => `<option value="${l.id}" ${l.id === cur ? "selected" : ""}>${esc(l.label)}</option>`).join("");
+}
+
+function renderShorts(list) {
+  $("#outInfo").textContent = list.length ? `· ${list.length} made · files in ${CFG.output_dir || "output"}\\${SRC.video.id}` : "";
+  $("#shorts").innerHTML = list.length ? list.map((m) => {
+    const base = `/files/${encodeURIComponent(SRC.video.id)}/${encodeURIComponent(m.key)}`;
+    const t = m.texts || {};
+    const tm = m.timings || {};
+    return `<div class="card short" data-k="${esc(m.key)}">
+      <div><video src="${base}/short.mp4?v=${m.rendered}" poster="${base}/cover.jpg?v=${m.rendered}" controls preload="metadata" playsinline></video>
+        <div class="bar"><a class="btn small" href="${base}/short.mp4" download="${esc(SRC.video.id)}_${esc(m.key)}.mp4">⬇ MP4</a>
+          <a class="btn small" href="${base}/cover.jpg" download>Cover</a>
+          <button class="small" data-act="del" title="Delete this Short">Delete</button></div></div>
+      <div class="side">
+        <h3>${m.rank ? "#" + m.rank + " · " : ""}${fmt(m.start)}–${fmt(m.end)} <span class="muted" style="font-weight:400">(${Math.round(m.duration)} s)</span></h3>
+        <div class="bar" style="margin:0">
+          ${m.emotion ? `<span class="tag"><i class="sw" style="background:var(--${m.emotion})"></i> ${esc(EMO[m.emotion] || m.emotion)}</span>` : ""}
+          <span class="tag">${esc((CFG.layouts.find((l) => l.id === m.layout) || {}).label || m.layout)} · ${esc(m.layout_source)}</span>
+          <span class="tag">captions: ${esc(m.captions_used || m.caption_mode)}</span>
+          <span class="tag" title="download ${tm.download}s · layout ${tm.layout}s · captions ${tm.captions}s · render ${tm.render}s">${tm.total}s · ${m.size_mb} MB</span>
+        </div>
+        <div class="row2">
+          <label style="flex:1">Hook text (top of the video)
+            <input class="hook" list="hooks-${esc(m.key)}" value="${esc(m.hook)}" placeholder="(no hook)">
+            <datalist id="hooks-${esc(m.key)}">${(m.hook_options || []).map((h) => `<option value="${esc(h)}">`).join("")}</datalist></label>
+          <label>Layout<select class="lay">${layoutOptions(m.layout)}</select></label>
+        </div>
+        <div class="row2">
+          <label>Start (s)<input class="st" type="number" step="0.5" value="${m.start}"></label>
+          <label>End (s)<input class="en" type="number" step="0.5" value="${m.end}"></label>
+          <button class="small" data-act="ext">+5 s before</button><button class="small" data-act="extb">+5 s after</button>
+          <button class="small" data-act="crop">Adjust webcam / game…</button>
+          <button class="small" data-act="blur" title="Draw blur boxes yourself (area + time)">Blur…${(m.manual_blur || []).length ? ` (${m.manual_blur.length})` : ""}</button>
+          <button class="primary small" data-act="rerender">Re-render</button>
+        </div>
+        <details class="capedit"><summary style="cursor:pointer;font-size:13px">Edit captions${m.captions && m.captions.edited ? " (edited)" : ""} <span class="muted" style="font-size:12px">— fix words Whisper got wrong, then Re-render</span></summary>
+          <div class="caplines" style="display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:240px;overflow:auto">
+          ${((m.captions || {}).segments || []).map((c, i) => `<div style="display:flex;gap:6px;align-items:center">
+            <span class="muted" style="font-size:11px;width:72px;flex:none">${c.s.toFixed(1)}–${c.e.toFixed(1)}s</span>
+            <input data-i="${i}" style="flex:1" value="${esc(c.text)}" placeholder="(empty = no caption)"></div>`).join("") || `<span class="muted">No speech found.</span>`}
+          </div></details>
+        <div><div class="copyrow">YouTube title <button class="small" data-copy="yt_title">Copy</button></div>
+          <input class="yt_title" style="width:100%" maxlength="100" value="${esc(t.yt_title)}"></div>
+        <div><div class="copyrow">YouTube description <button class="small" data-copy="yt_description">Copy</button></div>
+          <textarea class="yt_description" rows="4">${esc(t.yt_description)}</textarea></div>
+        <div><div class="copyrow">Instagram caption <button class="small" data-copy="ig_caption">Copy</button></div>
+          <textarea class="ig_caption" rows="4">${esc(t.ig_caption)}</textarea></div>
+        <div class="bar" style="margin:0"><button class="small" data-act="save">Save texts</button><span class="muted saved" style="font-size:12px"></span></div>
+        <div class="postbox" style="border-top:1px dashed var(--border);padding-top:8px">
+          <div class="poststate" style="font-size:12px;margin-bottom:6px">${postState(m)}</div>
+          <div class="row2">
+            <label class="row"><input type="checkbox" class="p_yt" ${PUB.youtube.connected ? "checked" : "disabled"}> YouTube</label>
+            <label class="row"><input type="checkbox" class="p_ig" ${PUB.instagram.connected ? "checked" : "disabled"}> Instagram</label>
+            <label>When<input type="datetime-local" class="p_at" title="empty = now"></label>
+            <label>YouTube<select class="p_priv"><option value="public">public</option><option value="unlisted">unlisted</option><option value="private">private</option></select></label>
+            <button class="primary small" data-act="post" ${PUB.youtube.connected || PUB.instagram.connected ? "" : "disabled title='Connect an account under Posting accounts'"}>Post</button>
+          </div>
+        </div>
+      </div></div>`;
+  }).join("") : `<div class="card empty">No Shorts yet. Pick clips above and press <b>Make Shorts</b>.</div>`;
+
+  $$(".short").forEach((el) => {
+    const key = el.dataset.k;
+    const m = list.find((x) => x.key === key);
+    $$("[data-copy]", el).forEach((b) => b.onclick = () => { navigator.clipboard.writeText($("." + b.dataset.copy, el).value); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); });
+    $("[data-act=save]", el).onclick = async () => {
+      await api(`/api/outputs/${SRC.video.id}/${key}/texts`, { yt_title: $(".yt_title", el).value, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
+      $(".saved", el).textContent = "Saved";
+    };
+    $("[data-act=del]", el).onclick = async () => {
+      if (!confirm("Delete this Short and its files?")) return;
+      await api(`/api/outputs/${SRC.video.id}/${key}`, null, "DELETE");
+      SRC = await api(`/api/sources/${SRC.video.id}`); renderClips(); renderShorts(SRC.outputs);
+    };
+    $("[data-act=ext]", el).onclick = () => { $(".st", el).value = Math.max(0, Number($(".st", el).value) - 5); };
+    $("[data-act=extb]", el).onclick = () => { $(".en", el).value = Number($(".en", el).value) + 5; };
+    $("[data-act=rerender]", el).onclick = () => rerender(m, el, {});
+    $$(".caplines input", el).forEach((i) => i.oninput = () => { el.dataset.capsChanged = "1"; });
+    $("[data-act=crop]", el).onclick = () => openCrop(m, el);
+    $("[data-act=blur]", el).onclick = () => openBlur(m, el);
+    $("[data-act=post]", el).onclick = () => postShort(m, el);
+  });
+}
+
+async function rerender(m, el, extra) {
+  const body = { video_id: SRC.video.id, key: m.key, layout: $(".lay", el).value, hook: $(".hook", el).value,
+                 start: Number($(".st", el).value), end: Number($(".en", el).value), options: { ...(m.opts || {}) }, ...extra };
+  if (el.dataset.capsChanged) {
+    const segs = (m.captions || {}).segments || [];
+    body.captions = $$(".caplines input", el).map((i) => ({ ...segs[+i.dataset.i], text: i.value }));
+  }
+  // keep the user's text edits
+  await api(`/api/outputs/${SRC.video.id}/${m.key}/texts`, { yt_title: $(".yt_title", el).value, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
+  try { const r = await api("/api/rerender", body); watch(r.job_id); el.style.opacity = .55; }
+  catch (e) { alert(e.message); }
+}
+
+// ---------------- crop editor ----------------
+function openCrop(m, el) {
+  const det = m.det || {};
+  CROP = { m, el, cam: det.cam ? [...det.cam] : [0.72, 0.05, 0.98, 0.35], game: det.game ? [...det.game] : [0, 0, 1, 1] };
+  $("#cropCam").checked = !!det.cam || det.kind === "split";
+  $("#cropImg").src = `/files/${SRC.video.id}/${m.key}/frame.jpg?v=${m.rendered}`;
+  drawBoxes();
+  $("#cropDlg").showModal();
+}
+function drawBoxes() {
+  $$(".box", $("#stage")).forEach((b) => b.remove());
+  for (const kind of ["game", "cam"]) {
+    if (kind === "cam" && !$("#cropCam").checked) continue;
+    const b = CROP[kind];
+    const d = document.createElement("div");
+    d.className = `box ${kind}`;
+    Object.assign(d.style, { left: b[0] * 100 + "%", top: b[1] * 100 + "%", width: (b[2] - b[0]) * 100 + "%", height: (b[3] - b[1]) * 100 + "%" });
+    d.innerHTML = `<span>${kind === "cam" ? "Webcam" : "Game"}</span><i class="h tl"></i><i class="h br"></i>`;
+    d.onpointerdown = (ev) => startDrag(ev, kind, ev.target.classList.contains("tl") ? "tl" : ev.target.classList.contains("br") ? "br" : "move");
+    $("#stage").appendChild(d);
+  }
+}
+function startDrag(ev, kind, mode) {
+  ev.preventDefault(); ev.stopPropagation();
+  const r = $("#stage").getBoundingClientRect();
+  const b0 = [...CROP[kind]], x0 = ev.clientX, y0 = ev.clientY;
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  const move = (e) => {
+    const dx = (e.clientX - x0) / r.width, dy = (e.clientY - y0) / r.height;
+    let b = [...b0];
+    if (mode === "move") {
+      const w = b0[2] - b0[0], h = b0[3] - b0[1];
+      b[0] = Math.max(0, Math.min(1 - w, b0[0] + dx)); b[1] = Math.max(0, Math.min(1 - h, b0[1] + dy)); b[2] = b[0] + w; b[3] = b[1] + h;
+    } else if (mode === "tl") { b[0] = clamp(Math.min(b0[2] - 0.04, b0[0] + dx)); b[1] = clamp(Math.min(b0[3] - 0.04, b0[1] + dy)); }
+    else { b[2] = clamp(Math.max(b0[0] + 0.04, b0[2] + dx)); b[3] = clamp(Math.max(b0[1] + 0.04, b0[3] + dy)); }
+    CROP[kind] = b; drawBoxes();
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+}
+$("#cropCam").onchange = drawBoxes;
+$("#cropCancel").onclick = () => $("#cropDlg").close();
+$("#cropApply").onclick = () => {
+  const hasCam = $("#cropCam").checked;
+  const lay = $(".lay", CROP.el);
+  if (hasCam && !["game_top", "cam_top", "game_fit"].includes(lay.value)) lay.value = "game_top";
+  if (!hasCam && ["game_top", "cam_top", "game_fit"].includes(lay.value)) lay.value = "blur_fit";
+  $("#cropDlg").close();
+  rerender(CROP.m, CROP.el, { cam: hasCam ? CROP.cam : null, no_cam: !hasCam, game: CROP.game, remember_layout: $("#cropRemember").checked });
+};
+
+// ---------------- manual blur editor ----------------
+// Boxes are fractions of the Short frame (1080x1920). Times are shown clip-relative, stored as stream seconds.
+let BL = null;
+const bv = () => $("#bVid");
+function openBlur(m, el) {
+  BL = { m, el, items: (m.manual_blur || []).map((b) => ({ s: +(b.t0 - m.start).toFixed(2), e: +(b.t1 - m.start).toFixed(2), box: [...b.box] })),
+         draft: null, sel: -1 };
+  bv().src = `/files/${SRC.video.id}/${m.key}/short.mp4?v=${m.rendered}`;
+  bv().currentTime = 0;
+  bv().onloadedmetadata = () => { $("#bSeek").max = bv().duration.toFixed(2); };
+  $("#bS").value = ""; $("#bE").value = "";
+  // where the scanner was unsure (frame classifier) or blurred something itself: worth a look
+  const sf = m.safety || {};
+  const jump = (arr, label) => arr.length ? `<div><span class="muted">${label}:</span> ${arr.map((x) =>
+    `<button class="small" data-jump="${x.t0}">${(+x.t0).toFixed(1)}–${(+x.t1).toFixed(1)} s</button>`).join(" ")}</div>` : "";
+  $("#bSus").innerHTML = jump(sf.suspects || [], "Check these moments") + jump(sf.blurred || [], "Auto-blurred") +
+    (sf.enabled === false || sf.error ? `<div style="color:var(--warn)">Auto scan didn't run on this Short.</div>` : "") +
+    `<div class="muted">Auto blur misses dark/CGI scenes. Watch the whole Short before posting.</div>`;
+  $$("[data-jump]", $("#bSus")).forEach((b) => b.onclick = () => { bv().pause(); bv().currentTime = Number(b.dataset.jump); });
+  drawBlur();
+  $("#blurDlg").showModal();
+}
+function blurTick() {
+  const t = bv().currentTime || 0;
+  $("#bTime").textContent = t.toFixed(1) + " s";
+  if (document.activeElement !== $("#bSeek")) $("#bSeek").value = t;
+  drawBlur();
+}
+function drawBlur() {
+  const st = $("#bStage");
+  $$(".bbox", st).forEach((b) => b.remove());
+  const t = bv().currentTime || 0;
+  const put = (box, cls) => {
+    const d = document.createElement("div");
+    d.className = "bbox " + cls;
+    Object.assign(d.style, { left: box[0] * 100 + "%", top: box[1] * 100 + "%", width: box[2] * 100 + "%", height: box[3] * 100 + "%" });
+    st.appendChild(d);
+  };
+  BL.items.forEach((it) => put(it.box, t >= it.s && t <= it.e ? "" : "off"));
+  if (BL.draft) put(BL.draft, "new");
+  $("#bList").innerHTML = BL.items.length ? BL.items.map((it, i) =>
+    `<div class="${t >= it.s && t <= it.e ? "on" : ""}"><span style="flex:1;font-variant-numeric:tabular-nums">${it.s.toFixed(1)} – ${it.e.toFixed(1)} s</span>
+       <button class="small" data-go="${i}">Show</button><button class="small" data-rm="${i}" title="remove">✕</button></div>`).join("")
+    : `<span class="muted">None yet.</span>`;
+  $$("[data-go]", $("#bList")).forEach((b) => b.onclick = () => { bv().pause(); bv().currentTime = BL.items[+b.dataset.go].s + 0.05; });
+  $$("[data-rm]", $("#bList")).forEach((b) => b.onclick = () => { BL.items.splice(+b.dataset.rm, 1); drawBlur(); });
+}
+$("#bVid").ontimeupdate = blurTick;
+$("#bVid").onseeked = blurTick;
+$("#bVid").onplay = () => { $("#bPlay").textContent = "❚❚ Pause"; };
+$("#bVid").onpause = () => { $("#bPlay").textContent = "▶ Play"; };
+$("#bPlay").onclick = () => bv().paused ? bv().play() : bv().pause();
+$("#bBack").onclick = () => { bv().pause(); bv().currentTime = Math.max(0, bv().currentTime - 0.5); };
+$("#bFwd").onclick = () => { bv().pause(); bv().currentTime = Math.min(bv().duration || 1e9, bv().currentTime + 0.5); };
+$("#bSeek").oninput = () => { bv().pause(); bv().currentTime = Number($("#bSeek").value); };
+$("#bSnow").onclick = () => { $("#bS").value = bv().currentTime.toFixed(1); };
+$("#bEnow").onclick = () => { $("#bE").value = bv().currentTime.toFixed(1); };
+function setDraft(box) {
+  BL.draft = box;
+  const t = bv().currentTime || 0;
+  if ($("#bS").value === "") $("#bS").value = Math.max(0, t - 0.5).toFixed(1);
+  if ($("#bE").value === "") $("#bE").value = Math.min(bv().duration || t + 2, t + 2).toFixed(1);
+  $("#bHint").textContent = "Set start / end, then Add blur.";
+  drawBlur();
+}
+$("#bTop").onclick = () => setDraft([0, 0, 1, 0.5]);
+$("#bFull").onclick = () => setDraft([0, 0, 1, 1]);
+$("#bStage").onpointerdown = (ev) => {
+  ev.preventDefault(); bv().pause();
+  const r = $("#bStage").getBoundingClientRect();
+  const fx = (x) => Math.max(0, Math.min(1, (x - r.left) / r.width)), fy = (y) => Math.max(0, Math.min(1, (y - r.top) / r.height));
+  const x0 = fx(ev.clientX), y0 = fy(ev.clientY);
+  const move = (e) => {
+    const x1 = fx(e.clientX), y1 = fy(e.clientY);
+    BL.draft = [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
+    drawBlur();
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    if (BL.draft && BL.draft[2] > 0.02 && BL.draft[3] > 0.02) setDraft(BL.draft); else { BL.draft = null; drawBlur(); }
+  };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+};
+$("#bAdd").onclick = () => {
+  if (!BL.draft) return alert("Draw a box on the video first (or use Whole top half / Whole frame).");
+  const s = Number($("#bS").value), e = Number($("#bE").value);
+  if (!(e > s) || s < 0) return alert("End must be after start.");
+  BL.items.push({ s, e, box: BL.draft.map((v) => +v.toFixed(4)) });
+  BL.items.sort((a, b) => a.s - b.s);
+  BL.draft = null; $("#bS").value = ""; $("#bE").value = "";
+  $("#bHint").textContent = "Added. Draw another, or Re-render.";
+  drawBlur();
+};
+$("#bCancel").onclick = () => { bv().pause(); $("#blurDlg").close(); };
+$("#bApply").onclick = () => {
+  if (BL.draft && !confirm("You drew a box but didn't press Add blur. Re-render without it?")) return;
+  bv().pause(); $("#blurDlg").close();
+  const base = BL.m.start;
+  rerender(BL.m, BL.el, { manual_blur: BL.items.map((it) => ({ t0: +(base + it.s).toFixed(2), t1: +(base + it.e).toFixed(2), box: it.box })) });
+};
+
+$("#importFile").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const res = JSON.parse(await f.text()); const r = await api("/api/import", { result: res }); await loadSources(); openSource(r.id); }
+  catch (err) { alert("Import failed: " + err.message); }
+  e.target.value = "";
+};
+
+init();
+</script>
+</body>
+</html>
