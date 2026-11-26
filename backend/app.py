@@ -22,6 +22,7 @@ from pydantic import BaseModel
 import pipeline
 import publish
 import requests
+import style
 import writer
 from render import LAYOUT_LABELS, LAYOUTS, encoder
 from tools import DATA, OUTPUT, ROOT
@@ -212,6 +213,7 @@ class Rerender(BaseModel):
     game: list[float] | None = None
     captions: list[dict] | None = None # hand-edited caption lines [{s, e, text}] (clip-relative seconds)
     no_cam: bool = False               # the crop editor says: this stream has no webcam
+    note: str | None = None            # the user's note for Gemini on this Short
     remember_layout: bool = False      # save cam/game boxes + layout for this channel
     manual_blur: list[dict] | None = None  # boxes drawn on the Short: [{t0, t1 (stream seconds), box: [x,y,w,h] fractions}]
     options: Options | None = None
@@ -281,6 +283,8 @@ def rerender(body: Rerender):
         clip["det"] = det
     if body.hook is not None:
         clip["hook"] = body.hook[:120]
+    if body.note is not None:
+        clip["note"] = body.note.strip()[:300]
     if body.captions is not None:
         if clip["start"] != m["start"]:   # trimmed: keep the edited lines at the same moments
             shift = m["start"] - clip["start"]
@@ -291,6 +295,7 @@ def rerender(body: Rerender):
     if body.remember_layout and m.get("channel_id"):
         pipeline.save_channel_layout(m["channel_id"], det, clip["layout"])
     opts = body.options.clean() if body.options else (m.get("opts") or Options().clean())
+    opts = {**opts, "auto_post": None}          # a re-render never posts by itself
     return {"job_id": pipeline.start_job(_video(res), [clip], opts)}
 
 
@@ -325,6 +330,8 @@ def save_texts(video_id: str, key: str, body: Texts):
 class Rewrite(BaseModel):
     spicy: bool = False
     fresh: bool = True          # True: avoid the current hook/titles too ("New hooks")
+    note: str | None = None     # the user's note for this Short ("focus on the goal")
+    retry: bool = False         # "Retry with Gemini": also try models resting after a limit
 
 
 @app.post("/api/outputs/{video_id}/{key}/rewrite")
@@ -337,9 +344,84 @@ def rewrite(video_id: str, key: str, body: Rewrite):
     m = pipeline.load_meta(video_id, key)
     clip = {**orig, "dominant": m.get("emotion") or orig.get("dominant"), "cause": m.get("cause", orig.get("cause"))}
     video = _video(res) if res else {**(m.get("video") or {}), "id": video_id}
-    m = pipeline.rewrite_texts(video, clip, video_id, key, body.spicy, body.fresh)
+    m = pipeline.rewrite_texts(video, clip, video_id, key, body.spicy, body.fresh, note=body.note, force=body.retry)
     return {"hook": m["hook"], "hook_options": m["hook_options"], "hook_edited": bool(m.get("hook_edited")),
-            "texts": m["texts"], "opts": m["opts"]}
+            "texts": m["texts"], "opts": m["opts"], "note": m.get("note", ""), "held": m.get("held"),
+            "kept": m.get("kept")}
+
+
+# --------------------------------------------------------------------------- #
+# writing style per channel
+# --------------------------------------------------------------------------- #
+class StyleBody(BaseModel):
+    types: list[str] = []
+    instructions: str = ""
+    examples: list[str] = []
+    always_tags: list[str] = []
+    never_tags: list[str] = []
+    banned: list[str] = []
+    max_words: int = 6
+    learn: bool = True
+    refs: list[str] = []
+    frames: bool = False
+
+
+def _channel_of(video_id: str) -> dict:
+    res = _load_result(video_id)
+    if not res:
+        raise HTTPException(404, "Unknown stream")
+    return _video(res)
+
+
+@app.get("/api/styles/{video_id}")
+def get_style(video_id: str):
+    channel = _channel_of(video_id)["channel"]
+    return {"channel": channel, "style": style.load(channel), "types": style.HOOK_TYPES,
+            "research": style.cached(channel)}
+
+
+@app.post("/api/styles/{video_id}")
+def save_style(video_id: str, body: StyleBody):
+    try:
+        return style.save(_channel_of(video_id)["channel"], body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+class Empty(BaseModel):
+    pass
+
+
+@app.post("/api/styles/{video_id}/study")
+def study_channel(video_id: str, _: Empty):
+    """Read the channel's past titles, views and tags now."""
+    v = _channel_of(video_id)
+    started, notes = int(time.time()), []
+    found = style.research(v["channel"], v["url"], v.get("channel_id"), force=True, log=notes.append)
+    if not found or found.get("fetched", 0) < started:
+        raise HTTPException(502, notes[-1] if notes else "Couldn't read the channel")
+    return found
+
+
+# --------------------------------------------------------------------------- #
+# auto-posts waiting for a Yes / No (Gemini failed)
+# --------------------------------------------------------------------------- #
+@app.get("/api/held")
+def held():
+    return pipeline.held_outputs()
+
+
+class HeldAnswer(BaseModel):
+    post: bool
+
+
+@app.post("/api/outputs/{video_id}/{key}/held")
+def answer_held(video_id: str, key: str, body: HeldAnswer):
+    try:
+        errors = pipeline.answer_hold(video_id, key, body.post)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Nothing is waiting for this Short")
+    return {"errors": errors}
 
 
 @app.delete("/api/outputs/{video_id}/{key}")
@@ -361,10 +443,6 @@ def publish_status():
         ig["limit"] = publish.instagram_limit()
     return {"youtube": publish.youtube_status(), "instagram": ig, "categories": list(publish.YT_CATEGORIES),
             "writer": writer.status()}
-
-
-class Empty(BaseModel):
-    pass
 
 
 @app.post("/api/publish/youtube/connect")
@@ -459,6 +537,7 @@ def post(body: PostBody):
         try:
             it = publish.enqueue(body.video_id, body.key, platform, body.at,
                                  {"privacy": privacy, "category": body.category}, force=body.force)
+            pipeline.release_hold(body.video_id, body.key, [platform])      # posted by hand: nothing left to ask
             pipeline.record_post(body.video_id, body.key, platform, {"status": "queued", "at_planned": int(it["at"])})
             out.append(it)
         except ValueError as exc:

@@ -90,6 +90,18 @@
   .blist div { display: flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
   .blist div.on { border-color: #ff3b6b; }
   .empty { padding: 30px; text-align: center; color: var(--ink-3); }
+  /* writing style + who wrote what */
+  .stylegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 14px; margin-top: 10px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chips label { flex-direction: row; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 999px;
+                 padding: 3px 10px; font-size: 13px; color: var(--ink); cursor: pointer; }
+  .by { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); white-space: nowrap; }
+  .by.ai { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .by.you { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+  .hookopt { text-align: left; font-size: 12px; padding: 3px 8px; }
+  .heldbox { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  .helditem { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid var(--border); padding: 10px 0; }
+  .helditem img { width: 54px; height: 96px; object-fit: cover; border-radius: 6px; background: #000; flex: none; }
 </style>
 </head>
 <body>
@@ -149,6 +161,30 @@
         <label class="row"><input type="checkbox" id="o_chan" checked> Use layout saved for this channel</label>
         <label class="row"><input type="checkbox" id="o_safe" checked> Blur nudity (safety scan)</label>
       </div>
+      <details id="styleBox" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
+        <summary style="cursor:pointer;font-weight:600;font-size:13px">Hook &amp; title style <span class="muted" id="styleSummary" style="font-weight:400"></span></summary>
+        <div class="muted" style="font-size:12px;margin-top:6px">Saved for this channel and used by Gemini on all its streams. Everything is optional: left empty, Gemini picks what fits each moment.</div>
+        <div style="margin-top:10px"><div style="font-size:12px;color:var(--ink-2);margin-bottom:4px">Hook types you want</div><div class="chips" id="st_types"></div></div>
+        <div class="stylegrid">
+          <label>Your instructions<textarea id="st_instructions" maxlength="800" placeholder="e.g. Hinglish, short, like talking to a friend. No 'wait for it'."></textarea></label>
+          <label>Hooks you like, one per line (their style is copied, not their words)<textarea id="st_examples"></textarea></label>
+          <label>Hashtags to always use<input id="st_always" placeholder="carryminati, gta6"></label>
+          <label>Hashtags to never use<input id="st_never" placeholder="viral, fyp"></label>
+          <label>Words or phrases to never use, one per line<textarea id="st_banned"></textarea></label>
+          <label>Extra channels to learn from: links, one per line, up to 3<textarea id="st_refs" placeholder="https://www.youtube.com/@name"></textarea></label>
+        </div>
+        <div class="bar">
+          <label class="row">Longest hook <select id="st_words"><option value="4">4 words</option><option value="6">6 words</option><option value="8">8 words</option><option value="10">10 words</option></select></label>
+          <label class="row"><input type="checkbox" id="st_learn"> Learn from past titles &amp; tags</label>
+          <label class="row" title="Sends up to 3 still pictures of the clip to Google, only when the safety scan found nothing to blur or they are already blurred. Uses more of your quota."><input type="checkbox" id="st_frames"> Let Gemini see 3 frames of each clip (sends pictures to Google)</label>
+        </div>
+        <div class="bar" style="margin-bottom:0">
+          <button class="small primary" id="st_save">Save style</button>
+          <button class="small" id="st_study">Study channel now</button>
+          <span class="muted" id="st_msg" style="font-size:12px"></span>
+        </div>
+        <div id="st_research" style="font-size:12px;margin-top:8px"></div>
+      </details>
       <div class="bar" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
         <b style="font-size:13px">After rendering, post automatically:</b>
         <label class="row"><input type="checkbox" id="ap_yt"> YouTube</label>
@@ -176,6 +212,13 @@
   <h2>Posting queue <span class="muted" style="font-weight:400;font-size:13px">· scheduled Instagram posts go out only while ShortsMaker is running; YouTube schedules are kept by YouTube itself</span></h2>
   <div class="card" id="queue"><span class="muted">Nothing queued.</span></div>
 </main>
+
+<dialog id="heldDlg" style="width:660px">
+  <b>Gemini failed. Post with template text?</b>
+  <div class="muted" style="font-size:12px;margin-top:4px">These Shorts were set to post automatically, but Gemini could not write their texts. Nothing is posted until you say Yes.</div>
+  <div id="heldList"></div>
+  <div class="bar" style="margin-bottom:0"><span style="margin-left:auto"></span><button id="heldLater" title="They stay waiting; answer on each Short's card">Decide later</button></div>
+</dialog>
 
 <dialog id="cropDlg">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -257,6 +300,7 @@ function postState(m) {
     if (p.status === "scheduled") return `<span class="st-done">⏱ ${name[pl]} goes public ${esc(p.publish_at || "")}</span>${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener">open</a>` : ""}`;
     if (p.status === "queued") return `<span class="st-working">… ${name[pl]} queued${p.at_planned ? " for " + when(p.at_planned) : ""}</span>`;
     if (p.status === "error") return `<span class="st-error">✗ ${name[pl]}: ${esc(p.error || "failed")}</span>`;
+    if (p.status === "held") return `<span class="warn">? ${name[pl]}: waiting for your answer</span>`;
     return `<span class="muted">${name[pl]}: ${esc(p.status)}</span>`;
   });
   return parts.length ? parts.join(" &nbsp;·&nbsp; ") : `<span class="muted">Not posted yet.</span>`;
@@ -328,12 +372,13 @@ async function loadAccounts() {
         <label>Model<select id="aiModel">${(A.models || []).map((m) => `<option ${m === A.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
         <button class="small" id="aiOff">Remove key</button></div>
        ${A.last_error ? `<div class="st-error" style="margin-top:4px">Last Gemini error (templates were used): ${esc(A.last_error)}</div>` : ""}
-       <div class="muted" style="margin-top:4px">If Gemini fails or its free daily limit is used up, the template writer takes over automatically.</div>`
+       ${(A.resting || []).length ? `<div class="warn" style="margin-top:4px">Resting: ${A.resting.map((r) => `${esc(r.model)} (${esc(r.why)}, until ${when(r.until)})`).join(" · ")}</div>` : ""}
+       <div class="muted" style="margin-top:4px">If a model is at its limit or unavailable, the next one is tried. Templates take over only when none can answer, and each Short says why.</div>`
     : `<ol style="margin:0 0 8px;padding-left:18px;line-height:1.6">
         <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio → API keys</a> and sign in with a Google account.</li>
         <li><b>Create API key</b> (pick or create a project). The free tier needs no card.</li>
         <li>Copy the key (it starts with <code>AQ.</code> or <code>AIza</code>) and paste it below, <b>only here</b>, never in a chat or screenshot. It is stored only on this PC, in <code>secrets\\gemini.json</code>.</li></ol>
-       <div class="muted" style="margin-bottom:6px">Sent to Google per Short: stream title, streamer name, the clip's transcript, top chat lines and viewer comments (all public). On the free tier Google may use them to improve its products.</div>
+       <div class="muted" style="margin-bottom:6px">Sent to Google per Short: stream title, streamer name, the clip's transcript, top chat lines, viewer comments, past titles and tags (all public) and your style notes. Pictures only if you switch that on. On the free tier Google may use them to improve its products.</div>
        <div class="row2"><input id="ai_key" type="password" placeholder="Gemini API key (AQ... or AIza...)" style="flex:1;min-width:220px"><button class="primary small" id="aiOn">Connect Gemini</button></div>`;
   $("#accSummary").textContent = `· YouTube: ${Y.connected ? "connected" : "not connected"} · Instagram: ${I.connected ? "@" + (I.username || "") : "not connected"} · AI writer: ${A.connected && A.enabled ? "Gemini" : "templates"}`;
   if (!Y.connected || !I.connected) $("#accounts").open = $("#accounts").open || (!Y.connected && !I.connected);
@@ -391,6 +436,7 @@ async function init() {
   $("#o_layout").innerHTML += CFG.layouts.map((l) => `<option value="${l.id}">${esc(l.label)}</option>`).join("");
   await loadAccounts().catch(() => {});
   refreshQueue(false).catch(() => {});
+  showHeld().catch(() => {});
   await loadSources();
   const v = new URLSearchParams(location.search).get("v");
   if (v) openSource(v);
@@ -416,7 +462,103 @@ async function openSource(id) {
   $("#pickInfo").textContent = `· ${SRC.video.title || ""} · ${SRC.video.channel || ""}`;
   SEL = new Set(SRC.clips.slice(0, 3).map((c) => c.key).filter((k) => !SRC.outputs.some((o) => o.key === k)));
   renderClips(); renderShorts(SRC.outputs);
+  await loadStyle().catch((e) => { $("#st_msg").textContent = e.message; });
 }
+
+// ---------------- writing style (per channel) ----------------
+let STYLE_FOR = null, STYLE_DIRTY = false;
+const lines = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+const tagList = (v) => v.split(/[\s,#]+/).filter(Boolean);
+async function loadStyle() {
+  const id = SRC.video.id;
+  STYLE_FOR = null; STYLE_DIRTY = false;
+  const r = await api(`/api/styles/${id}`);
+  if (SRC.video.id !== id) return;
+  const s = r.style;
+  $("#st_types").innerHTML = Object.entries(r.types).map(([k, d]) =>
+    `<label title="${esc(d)}"><input type="checkbox" value="${k}" ${s.types.includes(k) ? "checked" : ""}> ${k[0].toUpperCase() + k.slice(1)}</label>`).join("");
+  $("#st_instructions").value = s.instructions;
+  $("#st_examples").value = s.examples.join("\n");
+  $("#st_always").value = s.always_tags.join(", ");
+  $("#st_never").value = s.never_tags.join(", ");
+  $("#st_banned").value = s.banned.join("\n");
+  $("#st_refs").value = s.refs.join("\n");
+  $("#st_words").value = String([4, 6, 8, 10].find((n) => n >= s.max_words) || 10);
+  $("#st_learn").checked = s.learn;
+  $("#st_frames").checked = s.frames;
+  $("#st_msg").textContent = "";
+  STYLE_FOR = id;
+  showStyleSummary(r.channel, s);
+  showResearch(r.research);
+}
+function showStyleSummary(channel, s) {
+  const set = s.types.length || s.instructions || s.examples.length || s.always_tags.length || s.never_tags.length || s.banned.length;
+  $("#styleSummary").textContent = `· ${channel || "this channel"} · ${set ? "your style is saved" : "automatic"}`;
+}
+function showResearch(f) {
+  if (!f) { $("#st_research").innerHTML = `<span class="muted">Past uploads not studied yet. This happens on the first Short Gemini writes, or press Study channel now.</span>`; return; }
+  const list = (a) => a.slice(0, 6).map((i) => `<li>${esc(i.title)} <span class="muted">${Number(i.views).toLocaleString()} views</span></li>`).join("");
+  const p = f.patterns || {};
+  $("#st_research").innerHTML = `<b>Studied ${f.studied} past uploads</b> <span class="muted">on ${when(f.fetched)} · top titles: ${p.with_emoji}% with emoji, ${p.all_caps}% ALL CAPS, ${p.questions}% questions, about ${p.average_words} words</span>
+    <div class="stylegrid">${f.top_shorts.length ? `<div>Most viewed Shorts<ul style="margin:4px 0;padding-left:18px">${list(f.top_shorts)}</ul></div>` : ""}
+    ${f.top_videos.length ? `<div>Most viewed videos<ul style="margin:4px 0;padding-left:18px">${list(f.top_videos)}</ul></div>` : ""}</div>
+    ${f.hashtags.length ? `<div class="muted">Their hashtags: ${f.hashtags.map((t) => "#" + esc(t)).join(" ")}</div>` : ""}
+    ${f.tags.length ? `<div class="muted">Their video tags: ${f.tags.map(esc).join(", ")}</div>` : ""}`;
+}
+async function saveStyle() {
+  if (!SRC || STYLE_FOR !== SRC.video.id) return;
+  const channel = SRC.video.channel;
+  const s = await api(`/api/styles/${SRC.video.id}`, {
+    types: $$("#st_types input:checked").map((i) => i.value), instructions: $("#st_instructions").value,
+    examples: lines($("#st_examples").value), always_tags: tagList($("#st_always").value), never_tags: tagList($("#st_never").value),
+    banned: lines($("#st_banned").value), refs: lines($("#st_refs").value), max_words: Number($("#st_words").value),
+    learn: $("#st_learn").checked, frames: $("#st_frames").checked });
+  STYLE_DIRTY = false;
+  showStyleSummary(channel, s);
+}
+$("#styleBox").oninput = () => { STYLE_DIRTY = true; $("#st_msg").textContent = "Not saved yet"; };
+$("#st_save").onclick = async () => {
+  try { await saveStyle(); $("#st_msg").textContent = "Saved. Used for new Shorts and for New hooks & titles."; }
+  catch (e) { alert(e.message); }
+};
+$("#st_study").onclick = async () => {
+  const b = $("#st_study"), id = SRC.video.id;
+  b.disabled = true; $("#st_msg").textContent = "Reading past titles and tags (up to a minute)...";
+  try {
+    await saveStyle();
+    const f = await api(`/api/styles/${id}/study`, {});
+    if (SRC.video.id === id) { showResearch(f); $("#st_msg").textContent = "Done."; }
+  } catch (e) { $("#st_msg").textContent = e.message; }
+  b.disabled = false;
+};
+
+// ---------------- auto-posts waiting for Yes / No ----------------
+async function answerHeld(videoId, key, post) {
+  const r = await api(`/api/outputs/${videoId}/${key}/held`, { post });
+  if (r.errors && r.errors.length) alert(r.errors.join("\n"));
+  if (SRC && SRC.video.id === videoId) { SRC = await api(`/api/sources/${videoId}`); renderShorts(SRC.outputs); }
+  refreshQueue(true);
+}
+async function showHeld() {
+  const list = await api("/api/held");
+  const dlg = $("#heldDlg");
+  if (!list.length) { if (dlg.open) dlg.close(); return; }
+  $("#heldList").innerHTML = list.map((h, i) => `<div class="helditem">
+    <img src="/files/${encodeURIComponent(h.video_id)}/${encodeURIComponent(h.key)}/cover.jpg?v=${h.rendered}" alt="">
+    <div style="flex:1;min-width:0"><b>${esc(h.yt_title)}</b>
+      <div style="font-size:12px">Hook: ${esc(h.hook || "(none)")}</div>
+      <div class="muted" style="font-size:12px">${esc(h.channel || "")} · to ${esc(h.held.platforms.join(" & "))} · ${!h.held.at ? "next free slot" : h.held.at * 1000 > Date.now() ? "planned " + when(h.held.at) : "planned time has passed: uses the next free slot"}</div>
+      <div class="warn" style="font-size:12px">${esc(h.held.reason)}</div></div>
+    <button class="primary small" data-held="${i}" data-yes="1">Yes, post</button><button class="small" data-held="${i}" data-yes="0">No</button></div>`).join("");
+  $$("[data-held]", dlg).forEach((b) => b.onclick = async () => {
+    const h = list[+b.dataset.held];
+    $$("[data-held]", dlg).forEach((x) => x.disabled = true);
+    try { await answerHeld(h.video_id, h.key, b.dataset.yes === "1"); } catch (e) { alert(e.message); }
+    showHeld();
+  });
+  if (!dlg.open) dlg.showModal();
+}
+$("#heldLater").onclick = () => $("#heldDlg").close();
 
 function renderClips() {
   const made = new Set(SRC.outputs.map((o) => o.key));
@@ -504,7 +646,10 @@ $("#makeBtn").onclick = async () => {
   if (ap && !confirm(`These ${keys.length} Shorts will be POSTED automatically to ${[ap.youtube && "YouTube (" + ap.privacy + ")", ap.instagram && "Instagram"].filter(Boolean).join(" and ")}` +
       describeTiming(ap, keys.length) +
       (ap.instagram ? "\n\nInstagram posts go out only while ShortsMaker is running." : "") + "\n\nContinue?")) return;
-  try { const r = await api("/api/make", { video_id: SRC.video.id, keys, options: options() }); watch(r.job_id); }
+  try {
+    if (STYLE_DIRTY) await saveStyle();
+    const r = await api("/api/make", { video_id: SRC.video.id, keys, options: options() }); watch(r.job_id);
+  }
   catch (e) { alert(e.message); }
 };
 
@@ -512,13 +657,22 @@ async function watch(jobId) {
   JOB = jobId;
   $("#progressWrap").style.display = "block";
   $("#makeBtn").disabled = true;
+  let shown = 0;
   while (JOB === jobId) {
     const j = await api(`/api/jobs/${jobId}`);
     $("#progress").innerHTML = j.clips.map((c) => `<div class="p"><b>${c.rank ? "#" + c.rank : ""} ${fmt(c.start)}</b>
       <span class="st-${c.status}">${esc(c.status === "waiting" ? "waiting…" : c.message || c.status)}</span></div>`).join("");
-    if (j.status === "done") {
+    const finished = j.clips.filter((c) => c.status === "done").length;
+    if (finished > shown || j.status === "done") {
+      shown = finished;
       SRC = await api(`/api/sources/${encodeURIComponent(SRC.video.id)}`);
       renderClips(); renderShorts(SRC.outputs); loadSources();
+      if (finished && options().auto_post) refreshQueue(true);
+      $("#makeBtn").disabled = true;
+    }
+    if (j.status === "done") {
+      $$(".short").forEach((el) => el.style.opacity = "");     // also a re-render that failed
+      showHeld(); loadAccounts();
       break;
     }
     await new Promise((r) => setTimeout(r, 1200));
@@ -530,9 +684,39 @@ function layoutOptions(cur) {
   return CFG.layouts.map((l) => `<option value="${l.id}" ${l.id === cur ? "selected" : ""}>${esc(l.label)}</option>`).join("");
 }
 
+// ---------------- who wrote what ----------------
+function byBadge(source, info) {
+  const s = String(source || "");
+  if (s === "you") return `<span class="by you">✍ You</span>`;
+  if (s.startsWith("gemini")) return `<span class="by ai">✨ Gemini · ${esc(s.split(":")[1] || (info || {}).model || "")}${(info || {}).type ? " · " + esc(info.type) : ""}</span>`;
+  const from = { "viewer comment": "💬 Viewer comment", "streamer quote": "🎙 Streamer quote", chat: "📋 Template (from chat)", "spicy template": "📋 Spicy template" };
+  return `<span class="by">${from[s] || "📋 Template"}</span>`;
+}
+function hookBadge(m, hook) {
+  if (!hook) return "";
+  const known = (m.texts || {}).hook_sources;
+  if (known && known[hook]) return byBadge(known[hook].by, known[hook]);
+  // Shorts made before this record existed: only claim "You" when the hook was typed
+  return known || m.hook_edited ? byBadge("you") : "";
+}
+const fieldBadge = (m, k) => byBadge(((m.texts || {}).sources || {})[k] || (m.texts || {}).writer);
+function writerInfo(m) {
+  const t = m.texts || {};
+  const ai = String(t.writer || "").startsWith("gemini");
+  const ctx = t.context && (t.context.chat_subject || t.context.game)
+    ? [t.context.chat_subject && "chat “" + t.context.chat_subject + "”", t.context.game].filter(Boolean).join(", ") : "";
+  return `<div>${ai ? "✨ Texts by <b>Gemini</b>" : "📋 Texts by <b>our templates</b>"}${t.writer_note ? ` <span class="${ai ? "muted" : "warn"}">· ${esc(t.writer_note)}</span>` : ""}
+      ${t.writer_failed ? ` <button class="small" data-retry="1">Retry with Gemini</button>` : ""}</div>
+    ${ai && t.ai_summary ? `<div class="muted">Gemini understood: ${esc(t.ai_summary)}</div>` : !ai && ctx ? `<div class="muted">from: ${esc(ctx)}</div>` : ""}`;
+}
+function hookOptions(m) {
+  return (m.hook_options || []).filter(Boolean).map((h) =>
+    `<button class="hookopt" data-hook="${esc(h)}">${esc(h)} ${hookBadge(m, h)}</button>`).join("");
+}
+
 function renderShorts(list) {
   $("#outInfo").textContent = list.length ? `· ${list.length} made · files in ${CFG.output_dir || "output"}\\${SRC.video.id}` : "";
-  $("#shorts").innerHTML = list.length ? list.map((m) => {
+  const cards = list.map((m) => {
     const base = `/files/${encodeURIComponent(SRC.video.id)}/${encodeURIComponent(m.key)}`;
     const t = m.texts || {};
     const tm = m.timings || {};
@@ -547,20 +731,24 @@ function renderShorts(list) {
           ${m.emotion ? `<span class="tag"><i class="sw" style="background:var(--${m.emotion})"></i> ${esc(EMO[m.emotion] || m.emotion)}</span>` : ""}
           <span class="tag">${esc((CFG.layouts.find((l) => l.id === m.layout) || {}).label || m.layout)} · ${esc(m.layout_source)}</span>
           <span class="tag">captions: ${esc(m.captions_used || m.caption_mode)}</span>
-          <span class="tag" title="who wrote the hook options, titles and captions">texts: ${esc(String((m.texts || {}).writer || "templates").startsWith("gemini") ? "Gemini" : "templates")}</span>
           <span class="tag" title="download ${tm.download}s · layout ${tm.layout}s · captions ${tm.captions}s · render ${tm.render}s">${tm.total}s · ${m.size_mb} MB</span>
         </div>
+        ${m.held ? `<div class="heldbox"><b>Not posted yet.</b> ${esc(m.held.reason)}. Post to ${esc(m.held.platforms.join(" & "))}?
+          <button class="primary small" data-act="heldyes">Yes, post</button> <button class="small" data-act="heldno">No</button></div>` : ""}
+        <div class="winfo" style="font-size:12px">${writerInfo(m)}</div>
         <div class="row2">
-          <label style="flex:1">Hook text (top of the video)
-            <input class="hook" list="hooks-${esc(m.key)}" value="${esc(m.hook)}" placeholder="(no hook)">
-            <datalist id="hooks-${esc(m.key)}">${(m.hook_options || []).map((h) => `<option value="${esc(h)}">`).join("")}</datalist></label>
+          <label style="flex:1"><span>Hook text (top of the video) <span class="hookby">${hookBadge(m, m.hook)}</span></span>
+            <input class="hook" value="${esc(m.hook)}" placeholder="(no hook)"></label>
           <label>Layout<select class="lay">${layoutOptions(m.layout)}</select></label>
         </div>
+        <details><summary style="cursor:pointer;font-size:13px">Other hooks</summary>
+          <div class="hookopts chips" style="margin-top:6px">${hookOptions(m)}</div></details>
         <div class="bar" style="margin:0">
           <label class="row" title="Burn word-by-word captions into this Short (applies on Re-render)"><input type="checkbox" class="capon" ${(m.opts || {}).captions === false ? "" : "checked"}> Captions</label>
           <label class="row" title="Bolder hooks and titles with spicy emojis for this Short"><input type="checkbox" class="spicy" ${(m.opts || {}).spicy ? "checked" : ""}> Spicy 🥵</label>
-          <button class="small" data-act="rewrite" title="Write new hook options and titles from this moment's comments, chat and speech">🔄 New hooks &amp; titles</button>
-          <span class="muted rwinfo" style="font-size:12px">${esc((m.texts || {}).context && (m.texts.context.chat_subject || m.texts.context.game) ? "from: " + [m.texts.context.chat_subject && "chat “" + m.texts.context.chat_subject + "”", m.texts.context.game].filter(Boolean).join(", ") : "")}</span>
+          <button class="small" data-act="rewrite" title="Write new hook options and titles for this moment">🔄 New hooks &amp; titles</button>
+          <input class="note" maxlength="300" style="flex:1;min-width:200px" value="${esc(m.note || "")}" placeholder="Note for Gemini on this Short (optional), e.g. focus on the goal">
+          <span class="muted rwinfo" style="font-size:12px"></span>
         </div>
         <div class="row2">
           <label>Start (s)<input class="st" type="number" step="0.5" value="${m.start}"></label>
@@ -576,11 +764,11 @@ function renderShorts(list) {
             <span class="muted" style="font-size:11px;width:72px;flex:none">${c.s.toFixed(1)}–${c.e.toFixed(1)}s</span>
             <input data-i="${i}" style="flex:1" value="${esc(c.text)}" placeholder="(empty = no caption)"></div>`).join("") || `<span class="muted">No speech found.</span>`}
           </div></details>
-        <div><div class="copyrow">YouTube title <button class="small" data-copy="yt_title">Copy</button></div>
+        <div><div class="copyrow"><span>YouTube title <span data-by="yt_title">${fieldBadge(m, "yt_title")}</span></span><button class="small" data-copy="yt_title">Copy</button></div>
           <input class="yt_title" style="width:100%" maxlength="100" value="${esc(t.yt_title)}"></div>
-        <div><div class="copyrow">YouTube description <button class="small" data-copy="yt_description">Copy</button></div>
+        <div><div class="copyrow"><span>YouTube description <span data-by="yt_description">${fieldBadge(m, "yt_description")}</span></span><button class="small" data-copy="yt_description">Copy</button></div>
           <textarea class="yt_description" rows="4">${esc(t.yt_description)}</textarea></div>
-        <div><div class="copyrow">Instagram caption <button class="small" data-copy="ig_caption">Copy</button></div>
+        <div><div class="copyrow"><span>Instagram caption <span data-by="ig_caption">${fieldBadge(m, "ig_caption")}</span></span><button class="small" data-copy="ig_caption">Copy</button></div>
           <textarea class="ig_caption" rows="4">${esc(t.ig_caption)}</textarea></div>
         <div class="bar" style="margin:0"><button class="small" data-act="save">Save texts</button><span class="muted saved" style="font-size:12px"></span></div>
         <div class="postbox" style="border-top:1px dashed var(--border);padding-top:8px">
@@ -594,11 +782,32 @@ function renderShorts(list) {
           </div>
         </div>
       </div></div>`;
-  }).join("") : `<div class="card empty">No Shorts yet. Pick clips above and press <b>Make Shorts</b>.</div>`;
+  });
+  placeCards(list, cards);
+}
 
-  $$(".short").forEach((el) => {
-    const key = el.dataset.k;
-    const m = list.find((x) => x.key === key);
+// Put the cards in order, keeping every unchanged one as it is: a playing video and unsaved edits survive
+// when another Short finishes or a post changes state.
+function placeCards(list, cards) {
+  const box = $("#shorts");
+  if (!list.length) { box.innerHTML = `<div class="card empty">No Shorts yet. Pick clips above and press <b>Make Shorts</b>.</div>`; return; }
+  const old = new Map($$(".short", box).map((el) => [el.dataset.k, el]));
+  const nodes = cards.map((html, i) => {
+    const was = old.get(list[i].key);
+    if (was && was.cardHtml === html) return was;
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    const el = t.content.firstElementChild;
+    el.cardHtml = html;
+    bindCard(el, list[i]);
+    return el;
+  });
+  [...box.children].forEach((el) => { if (!nodes.includes(el)) el.remove(); });
+  nodes.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+}
+
+function bindCard(el, m) {
+    const key = m.key;
     $$("[data-copy]", el).forEach((b) => b.onclick = () => { navigator.clipboard.writeText($("." + b.dataset.copy, el).value); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); });
     $("[data-act=save]", el).onclick = async () => {
       await api(`/api/outputs/${SRC.video.id}/${key}/texts`, { yt_title: $(".yt_title", el).value, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
@@ -615,25 +824,55 @@ function renderShorts(list) {
     $$(".caplines input", el).forEach((i) => i.oninput = () => { el.dataset.capsChanged = "1"; });
     $("[data-act=crop]", el).onclick = () => openCrop(m, el);
     $("[data-act=blur]", el).onclick = () => openBlur(m, el);
-    const rewrite = async () => {
+    const rewrite = async (retry) => {
       const b = $("[data-act=rewrite]", el); b.disabled = true;
+      $$("[data-retry]", el).forEach((x) => x.disabled = true);
+      $(".rwinfo", el).textContent = "Writing...";
       try {
-        const r = await api(`/api/outputs/${SRC.video.id}/${key}/rewrite`, { spicy: $(".spicy", el).checked, fresh: true });
-        if (!r.hook_edited) $(".hook", el).value = r.hook;
-        $(`#hooks-${CSS.escape(key)}`).innerHTML = r.hook_options.map((h) => `<option value="${esc(h)}">`).join("");
-        $(".yt_title", el).value = r.texts.yt_title; $(".yt_description", el).value = r.texts.yt_description;
-        $(".ig_caption", el).value = r.texts.ig_caption;
-        m.hook = r.hook; m.hook_options = r.hook_options; m.texts = r.texts; m.opts = r.opts;
-        const who = String(r.texts.writer || "").startsWith("gemini") ? "Gemini" : "templates (Gemini off or failed)";
-        $(".rwinfo", el).textContent = (r.hook_edited ? "Titles updated (your own hook was kept)."
-          : "New hook - press Re-render to put it on the video. More options in the hook box ▾") + ` · by ${who}`;
-      } catch (e) { alert(e.message); }
+        if (STYLE_DIRTY) await saveStyle();
+        const r = await api(`/api/outputs/${SRC.video.id}/${key}/rewrite`,
+          { spicy: $(".spicy", el).checked, fresh: true, note: $(".note", el).value, retry });
+        if (r.kept) {
+          m.note = r.note;
+          $(".rwinfo", el).textContent = `Gemini failed (${r.kept}). Your earlier Gemini texts were kept.`;
+        } else {
+          Object.assign(m, { hook: r.hook, hook_options: r.hook_options, texts: r.texts, opts: r.opts, note: r.note,
+                             held: r.held, hook_edited: r.hook_edited });
+          if (!r.hook_edited) $(".hook", el).value = r.hook;
+          for (const k of ["yt_title", "yt_description", "ig_caption"]) {
+            $("." + k, el).value = r.texts[k]; $(`[data-by=${k}]`, el).innerHTML = fieldBadge(m, k);
+          }
+          $(".winfo", el).innerHTML = writerInfo(m);
+          $(".hookopts", el).innerHTML = hookOptions(m);
+          $(".hookby", el).innerHTML = hookBadge(m, $(".hook", el).value);
+          $(".rwinfo", el).textContent = r.hook_edited ? "Titles updated (your own hook was kept)."
+            : "New hook: press Re-render to put it on the video.";
+          bindWriter();
+        }
+        if (retry) loadAccounts();
+      } catch (e) { $(".rwinfo", el).textContent = ""; alert(e.message); }
       b.disabled = false;
+      $$("[data-retry]", el).forEach((x) => x.disabled = false);
     };
-    $("[data-act=rewrite]", el).onclick = rewrite;
-    $(".spicy", el).onchange = rewrite;
+    const showHookBy = () => { $(".hookby", el).innerHTML = hookBadge({ texts: m.texts, hook_edited: true }, $(".hook", el).value); };
+    const bindWriter = () => {
+      $$("[data-retry]", el).forEach((b) => b.onclick = () => rewrite(true));
+      $$("[data-hook]", el).forEach((b) => b.onclick = () => {
+        $(".hook", el).value = b.dataset.hook; showHookBy();
+        $(".rwinfo", el).textContent = "Press Re-render to put this hook on the video.";
+      });
+    };
+    bindWriter();
+    $(".hook", el).oninput = showHookBy;
+    for (const k of ["yt_title", "yt_description", "ig_caption"])
+      $("." + k, el).oninput = () => { $(`[data-by=${k}]`, el).innerHTML = byBadge("you"); };
+    for (const [act, yes] of [["heldyes", true], ["heldno", false]]) {
+      const b = $(`[data-act=${act}]`, el);
+      if (b) b.onclick = async () => { b.disabled = true; try { await answerHeld(SRC.video.id, key, yes); } catch (e) { alert(e.message); } };
+    }
+    $("[data-act=rewrite]", el).onclick = () => rewrite(false);
+    $(".spicy", el).onchange = () => rewrite(false);
     $("[data-act=post]", el).onclick = () => postShort(m, el);
-  });
 }
 
 async function rerender(m, el, extra) {
@@ -644,6 +883,7 @@ async function rerender(m, el, extra) {
     const segs = (m.captions || {}).segments || [];
     body.captions = $$(".caplines input", el).map((i) => ({ ...segs[+i.dataset.i], text: i.value }));
   }
+  body.note = $(".note", el).value;
   // keep the user's text edits
   await api(`/api/outputs/${SRC.video.id}/${m.key}/texts`, { yt_title: $(".yt_title", el).value, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
   try { const r = await api("/api/rerender", body); watch(r.job_id); el.style.opacity = .55; }

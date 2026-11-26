@@ -66,20 +66,44 @@ easing so it doesn't jitter), `blur_fit` (default without a webcam), `center`.
 clip from that channel uses them (`data/layouts/<channel_id>.json`).
 
 ### AI writer (Gemini, optional, free tier)
-With a Gemini API key, Gemini writes each Short's 5 hook options, the clickbait YouTube title, a
-description line, the Instagram line and hashtags, from the clip's transcript, the top chat
-messages, the viewer comments and the hooks already used on the channel. The template writer below
-stays as the backup: no key, Gemini switched off, its free daily limit used up, a network error, or an
-answer that fails our checks (swearing, length, repeats). The credit line and stream link are always
-added by ShortsMaker, never by the model. A re-render keeps Gemini's texts (no new call). Press
-**🔄 New hooks & titles** for a new set.
+With a Gemini API key, Gemini first works out what happens in the clip, then writes 5 hook options, the
+YouTube title, a description line, the Instagram line and hashtags. It uses the clip's transcript, the top
+chat messages, the viewer comments, the channel's past titles and tags, your style, and the hooks already
+used on the channel. The credit line and stream link are always added by ShortsMaker, never by the model.
+
+**Hook & title style** (in step 2, saved per channel):
+* Hook types (curiosity, reaction, quote, chat, funny, shock, question, roast), free instructions, hooks you
+  like, hashtags to always / never use, banned words, longest hook.
+* **Learn from past titles & tags:** the channel's public Shorts and videos with view counts, plus the tags of
+  the most viewed ones, are read with yt-dlp and cached for 7 days (`data/research/`). Add up to 3 other
+  channel links to learn from them too. **Study channel now** shows what was found.
+* **Let Gemini see 3 frames** (off by default): sends pictures to Google, only when the safety scan found
+  nothing to blur (or from the finished, blurred Short). Uses more quota.
+* Each Short also has a **note** box for one-off wishes ("focus on the goal").
+
+**When Gemini has problems,** the next model your key can use is tried:
+| Problem | What happens |
+|---|---|
+| Usage limit | Next model. This one rests until its limit resets |
+| Model not available | Next model, and the model list is reloaded |
+| Google server error | One retry (if it failed quickly), then next model; it rests 5 min |
+| No answer in time | Next model; it rests 5 min |
+| Answer fails the checks (swearing, length, repeats, banned words) | One retry, then next model |
+| API key refused or no internet | Templates at once |
+
+All tries for one Short share a 90 s limit. If none works, the template writer below is used.
+
+**Who wrote it:** every hook and text is labelled Gemini (with the model), Template, Viewer comment,
+Streamer quote or You, and a template result says why. **Retry with Gemini** also tries resting models.
+If a retry or **🔄 New hooks & titles** fails, earlier Gemini texts are kept. A re-render keeps the texts
+(trimming the clip writes new ones).
 
 Setup: [Google AI Studio → API keys](https://aistudio.google.com/apikey) → *Create API key* → in
 ShortsMaker open **Posting accounts → AI writer** and paste it. The key is stored in
-`secrets\gemini.json` only. ShortsMaker lists the models your key can use and picks the newest
-"Flash" model (you can change it there). What is sent to Google per Short: stream title, streamer
-name, the clip's transcript, top chat lines and viewer comments (public data). On the free tier Google
-may use prompts to improve its products.
+`secrets\gemini.json` only. The newest "Flash" model is used first (you can change it there). What is sent to
+Google per Short: stream title, streamer name, the clip's transcript, top chat lines, viewer comments, past
+titles and tags (public data) and your style notes; frames only if you switch them on. On the free tier
+Google may use prompts to improve its products.
 
 ### Texts (template writer, the backup)
 * **Hook options** come from what happened around the moment, best first: a timestamped viewer
@@ -99,7 +123,9 @@ may use prompts to improve its products.
 
 ## Posting to YouTube & Instagram
 Nothing is posted unless you press **Post** on a Short, or tick **After rendering, post
-automatically** before making a batch. You confirm both. Each Short remembers where it was posted
+automatically** before making a batch. You confirm both. If Gemini is on but fails for a Short in an
+automatic batch, that Short is **held**: a Yes / No box asks whether to post it with template text. A re-render
+never posts by itself. Each Short remembers where it was posted
 (with links), and posting the same Short twice needs an explicit "post again".
 
 | | YouTube Shorts | Instagram Reels |
@@ -135,15 +161,15 @@ automatically** before making a batch. You confirm both. Each Short remembers wh
 "Disconnect" deletes the stored token.
 
 ## Not built yet (planned)
-AI-written titles once there is an API key, zoom-in at the peak moment, sound effects and music,
+Zoom-in at the peak moment, sound effects and music,
 live face tracking for the split layout's webcam, posting stats (views and likes) pulled back
 into the app.
 
 ## Tests
-`.venv\Scripts\python -m pytest tests` runs 39 offline tests: segment index parsing, crop geometry
+`.venv\Scripts\python -m pytest tests` runs 61 offline tests: segment index parsing, crop geometry
 for every layout, webcam-box search, caption clean-up, emoji hooks, hooks and hashtags, API safety,
-the nudity blur (rules, region clipping, filter graphs, a real ffmpeg render), and posting against fake
-YouTube / Instagram servers (including the daily-upload-limit wait).
+the nudity blur (rules, region clipping, filter graphs, a real ffmpeg render), the channel style, Gemini model fallback, held auto-posts,
+and posting against fake YouTube / Instagram servers (including the daily-upload-limit wait).
 
 ## Credits
 Fonts in `fonts/`: Anton and Poppins (Google Fonts), SIL Open Font License 1.1, see the `OFL-*.txt`

@@ -24,12 +24,14 @@ import captions
 import layout as layout_mod
 import meta as meta_mod
 import render as render_mod
+import style as style_mod
 import writer
 from fetch import fetch_clip
 from tools import DATA, OUTPUT, WORK
 
 LAYOUT_DIR = DATA / "layouts"
 _SAFE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+TEXT_FIELDS = ("yt_title", "yt_description", "ig_caption")
 
 
 def clip_key(clip: dict) -> str:
@@ -70,6 +72,59 @@ def _write_texts(d: Path, m: dict) -> None:
     (d / "youtube.txt").write_text(f"{t['yt_title']}\n\n{t['yt_description']}\n", encoding="utf-8")
     (d / "instagram.txt").write_text(t["ig_caption"] + "\n", encoding="utf-8")
     (d / "meta.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def new_texts(video: dict, clip: dict, transcript: dict | None, spicy: bool, used: list[str], *, use_ai: bool = True,
+              channel_id: str | None = None, note: str = "", frames=None, fresh: bool = False, force: bool = False,
+              seed: int | None = None, log=lambda m: None) -> dict:
+    """Texts for one clip in the channel's style: Gemini, else templates. Records who wrote them ("writer",
+    "sources", "hook_sources") and, for templates, why ("writer_note"; "writer_failed" = Gemini was wanted).
+    frames: called only if the channel's style allows sending pictures to Gemini."""
+    st = style_mod.load(video.get("channel"))
+    texts = meta_mod.build(clip, video, transcript, seed=seed, spicy=spicy, used=used)
+    ai, report = None, {"failed": False, "reason": "Gemini was not used for this Short"}
+    if use_ai:
+        found = images = None
+        if writer.expected():
+            if st["learn"]:
+                found = style_mod.research(video.get("channel"), video.get("url"), channel_id, log=log)
+            if st["frames"] and frames:
+                try:
+                    images = frames()
+                except Exception as exc:
+                    log(f"No frames for Gemini ({str(exc)[:100]})")
+            log("Gemini is writing the texts...")
+        ai = writer.write(clip, video, transcript, spicy, used, fresh=fresh, style=st, research=found, note=note,
+                          images=images, force=force, report=report)
+    if ai:
+        reason = report.get("reason") or ""
+        texts = writer.merge(texts, ai, video, clip, st)
+        log(f"Texts written by Gemini ({ai['model']})")
+    else:
+        texts = {**style_mod.apply_rules(texts, st), "writer": "templates"}
+        if report.get("failed"):
+            log(f"Gemini failed ({report['reason']}); texts written from templates")
+        reason = report.get("reason") or ""
+        if use_ai and (style_mod.wants_words(st) or note):
+            report["reason"] += ". Your style box and note were not applied (templates can't follow them)"
+    texts["writer_failed"] = bool(report.get("failed"))
+    texts["writer_reason"] = reason
+    texts["writer_note"] = report.get("reason") or ""
+    texts["sources"] = {k: texts["writer"] for k in TEXT_FIELDS}
+    return texts
+
+
+def _frames(video_path: str, seek: float, duration: float, cause: float | None, w: int = 640, h: int = 360) -> list[bytes]:
+    """Up to 3 small stills around the key moment (cause: seconds into the clip), as JPEG bytes."""
+    import cv2
+    at = cause if cause is not None else duration / 2
+    out = []
+    for t in sorted({round(max(0.0, min(duration - 1.0, x)), 1) for x in (at - 3, at + 0.5, at + 5)}):
+        frame = layout_mod.sample_frames(video_path, seek + t, 1.0, n=1, w=w, h=h)[0]
+        ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            out.append(jpg.tobytes())
+    return out
 
 
 def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | None = None) -> dict:
@@ -141,25 +196,31 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
         hist_key = channel_id or video.get("channel")
         clip_ref = f"{video['id']}/{key}"
         spicy = bool(opts.get("spicy"))
+        note = str(clip.get("note", prev.get("note", "")) or "")
         used = meta_mod.history(hist_key, exclude=clip_ref)
-        prev_writer = str((prev.get("texts") or {}).get("writer", ""))
-        if prev.get("texts") and same_window and prev_writer.startswith("gemini") \
-                and bool((prev.get("texts") or {}).get("spicy")) == spicy:
-            # re-render of a Short Gemini already wrote: keep its texts (no new call, the hook stays put)
-            texts = {**prev["texts"], "hook_options": prev.get("hook_options") or [prev.get("hook")],
+        old = prev.get("texts") or {}
+        if old and same_window and bool(old.get("spicy")) == spicy:
+            # re-render of the same moment: keep its texts (no new Gemini call, the hook stays put)
+            texts = {**old, "hook_options": prev.get("hook_options") or [prev.get("hook")],
                      "hook": prev.get("hook") or (prev.get("hook_options") or [""])[0]}
         else:
-            texts = meta_mod.build(clip, video, tr, spicy=spicy, used=used)
-            ai = writer.write(clip, video, tr, spicy, used) if opts.get("ai", True) else None
-            if ai:
-                log(f"Texts written by Gemini ({ai['model']})")
-                texts = writer.merge(texts, ai, video, clip)
-            else:
-                texts["writer"] = "templates"
-        if prev.get("texts") and same_window:          # keep the user's edits
-            texts.update({k: v for k, v in prev["texts"].items() if k in ("yt_title", "yt_description", "ig_caption")})
-        if prev.get("hook_pending") and same_window:   # options picked with "New hooks" stay as they were
-            texts["hook_options"] = prev.get("hook_options") or texts["hook_options"]
+            def frames():
+                blurs = clip.get("manual_blur") or prev.get("manual_blur")
+                if scan_f is not None:             # never send a picture that needs blurring
+                    blurs = blurs or scan_f.result()["events"]
+                if scan_f is None or blurs:
+                    log("Frames not sent to Gemini (only sent when the safety scan finds nothing to blur)")
+                    return None
+                cause = float(clip["cause"]) - s if clip.get("cause") is not None else None
+                return _frames(src["video"], seek, e - s, cause)
+            texts = new_texts(video, clip, tr, spicy, used, use_ai=opts.get("ai", True), channel_id=channel_id,
+                              note=note, frames=frames, log=log)
+            if old and same_window:          # keep the user's edits
+                had = old.get("sources")
+                for k in TEXT_FIELDS:
+                    if k in old and (had is None or had.get(k) == "you"):
+                        texts[k] = old[k]
+                        texts["sources"][k] = (had or {}).get(k) or old.get("writer", "templates")
         # a hook the user typed is kept; an automatic one is regenerated (templates improve)
         hook = clip.get("hook")
         hook_edited = bool(prev.get("hook_edited"))
@@ -232,7 +293,7 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
              "hook_pending": hook if hook and hook == prev.get("hook_pending") else None,
              "caption_mode": mode, "captions_used": tr.get("mode"), "transcript": tr, "encoder": r["encoder"],
              "source": {k: src.get(k) for k in ("width", "height", "fps", "method", "seconds", "bytes")},
-             "safety": safety_info, "manual_blur": manual, "timings": timings, "rendered": int(time.time()), "opts": opts, "posts": prev.get("posts") or {},
+             "safety": safety_info, "manual_blur": manual, "note": note, "held": prev.get("held"), "timings": timings, "rendered": int(time.time()), "opts": opts, "posts": prev.get("posts") or {},
              "size_mb": round(short.stat().st_size / 1e6, 1)}
         _write_texts(d, m)
         meta_mod.remember(hist_key, clip_ref, hook, texts.get("yt_title"))   # later Shorts avoid repeating these
@@ -303,21 +364,94 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 if ap.get("youtube") or ap.get("instagram"):
                     at_batch = post_time(ap, m["key"], posted)
                     posted += 1
-                for platform in ("youtube", "instagram"):
-                    if ap.get(platform):
-                        try:
-                            import publish
-                            at = at_batch if at_batch is not None else \
-                                publish.next_slots(1, float(ap.get("every_hours", 0)), platform=platform)[0]
-                            publish.enqueue(video["id"], m["key"], platform, at,
-                                            {"privacy": ap.get("privacy", "public"), "category": ap.get("category", "gaming")})
-                            record_post(video["id"], m["key"], platform, {"status": "queued", "at_planned": int(at)})
-                        except Exception as exc:
-                            _clip_state(jid, i, message=f"Done; auto-post to {platform} skipped: {exc}")
+                platforms = [p for p in ("youtube", "instagram") if ap.get(p)]
+                if platforms:
+                    plan = {"platforms": platforms, "at": at_batch, "every_hours": float(ap.get("every_hours", 0)),
+                            "privacy": ap.get("privacy", "public"), "category": ap.get("category", "gaming")}
+                    if m["texts"].get("writer_failed"):        # the user decides: post template text or not
+                        hold_post(video["id"], m["key"], {**plan, "reason": m["texts"].get("writer_note", "")})
+                        _clip_state(jid, i, message="Done; Gemini failed, so this Short waits for your Yes / No "
+                                                    "before posting")
+                    else:
+                        errors = queue_posts(video["id"], m["key"], plan)
+                        if errors:
+                            _clip_state(jid, i, message="Done; auto-post skipped: " + "; ".join(errors))
             except Exception as exc:
                 traceback.print_exc()
                 _clip_state(jid, i, status="error", message=str(exc)[:400])
         _set(jid, status="done", finished=time.time())
+
+
+def queue_posts(video_id: str, key: str, plan: dict) -> list[str]:
+    """Put one Short in the posting queue for every platform of the plan. Returns what couldn't be queued."""
+    import publish
+    errors = []
+    for platform in plan["platforms"]:
+        try:
+            at = plan.get("at")
+            if at is None:
+                at = publish.next_slots(1, float(plan.get("every_hours", 0)), platform=platform)[0]
+            publish.enqueue(video_id, key, platform, at,
+                            {"privacy": plan.get("privacy", "public"), "category": plan.get("category", "gaming")})
+            record_post(video_id, key, platform, {"status": "queued", "at_planned": int(at)})
+        except Exception as exc:
+            errors.append(f"{platform}: {exc}")
+    return errors
+
+
+def hold_post(video_id: str, key: str, plan: dict) -> None:
+    """Don't post yet: keep the plan on the Short until the user answers."""
+    with _meta_lock:
+        m = load_meta(video_id, key)
+        if not m:
+            return
+        m["held"] = plan
+        for platform in plan["platforms"]:
+            m.setdefault("posts", {})[platform] = {"status": "held"}
+        _write_texts(out_dir(video_id, key), m)
+
+
+def release_hold(video_id: str, key: str, platforms: list[str] | None = None) -> dict | None:
+    """Take the waiting plan (or some of its platforms) off a Short. Returns what was taken, or None."""
+    with _meta_lock:
+        m = load_meta(video_id, key)
+        plan = (m or {}).get("held")
+        if not plan:
+            return None
+        taken = [p for p in plan["platforms"] if platforms is None or p in platforms]
+        left = [p for p in plan["platforms"] if p not in taken]
+        m["held"] = {**plan, "platforms": left} if left else None
+        for p in taken:
+            if (m.get("posts") or {}).get(p, {}).get("status") == "held":
+                m["posts"][p] = {"status": "not posted"}
+        _write_texts(out_dir(video_id, key), m)
+        return {**plan, "platforms": taken} if taken else None
+
+
+def answer_hold(video_id: str, key: str, post: bool) -> list[str]:
+    """The user's Yes / No for a held Short. A planned time that has passed becomes the next free slot."""
+    plan = release_hold(video_id, key)
+    if not plan:
+        raise FileNotFoundError
+    if not post:
+        return []
+    if plan.get("at") and plan["at"] < time.time():
+        plan["at"] = None
+    return queue_posts(video_id, key, plan)
+
+
+def held_outputs() -> list[dict]:
+    out = []
+    for p in sorted(OUTPUT.glob("*/*/meta.json")):
+        try:
+            m = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if m.get("held") and (p.parent / "short.mp4").exists():
+            out.append({"video_id": p.parent.parent.name, "key": p.parent.name, "held": m["held"],
+                        "channel": (m.get("video") or {}).get("channel"), "hook": m.get("hook"),
+                        "yt_title": (m.get("texts") or {}).get("yt_title"), "rendered": m.get("rendered")})
+    return out
 
 
 def post_time(ap: dict, key: str, n: int) -> float | None:
@@ -360,45 +494,79 @@ def record_post(video_id: str, key: str, platform: str, info: dict) -> None:
         _write_texts(out_dir(video_id, key), m)
 
 
-def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool, fresh: bool) -> dict:
+def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool, fresh: bool,
+                  note: str | None = None, force: bool = False) -> dict:
     """New hook options + titles for a finished Short (no re-render). fresh=True avoids the current ones too.
-    The hook burned into the video changes only after a re-render; a hook the user typed is not replaced."""
+    The hook burned into the video changes only after a re-render; a hook the user typed is not replaced.
+    If Gemini fails, texts it wrote earlier are kept (result["kept"] says why), not replaced by templates."""
+    m = load_meta(video_id, key)
+    if not m:
+        raise FileNotFoundError
+    d = out_dir(video_id, key)
+    note = (m.get("note") or "") if note is None else note.strip()[:300]
+    hist_key = m.get("channel_id") or video.get("channel")
+    clip_ref = f"{video_id}/{key}"
+    used = meta_mod.history(hist_key, exclude=clip_ref)
+    if fresh:
+        used += [m.get("hook") or ""] + list(m.get("hook_options") or []) + [(m.get("texts") or {}).get("yt_title", "")]
+    seed = int(time.time() * 1000) % 1_000_000 if fresh else None
+    clip = {**clip, "start": m["start"], "end": m["end"]}
+    video = {**video, "url": video.get("url") or (m.get("video") or {}).get("url")}
+
+    def frames():                     # from the finished Short: already blurred where the scan found something
+        safe = m.get("safety") or {}
+        if not safe.get("enabled") or safe.get("error"):
+            return None
+        cause = float(m["cause"]) - m["start"] if m.get("cause") is not None else None
+        return _frames(str(d / "short.mp4"), 0.0, m["end"] - m["start"], cause, w=360, h=640)
+    # outside the lock: Gemini can take a while, and posting must be able to update meta.json meanwhile
+    texts = new_texts(video, clip, m.get("transcript"), spicy, used, use_ai=(m.get("opts") or {}).get("ai", True),
+                      channel_id=m.get("channel_id"), note=note, frames=frames, fresh=fresh, force=force, seed=seed)
     with _meta_lock:
         m = load_meta(video_id, key)
         if not m:
             raise FileNotFoundError
-        hist_key = m.get("channel_id") or video.get("channel")
-        clip_ref = f"{video_id}/{key}"
-        used = meta_mod.history(hist_key, exclude=clip_ref)
-        if fresh:
-            used += [m.get("hook") or ""] + list(m.get("hook_options") or []) + [(m.get("texts") or {}).get("yt_title", "")]
-        seed = int(time.time() * 1000) % 1_000_000 if fresh else None
-        clip = {**clip, "start": m["start"], "end": m["end"]}
-        texts = meta_mod.build(clip, video, m.get("transcript"), seed=seed, spicy=spicy, used=used)
-        ai = writer.write(clip, video, m.get("transcript"), spicy, used, fresh=fresh) if (m.get("opts") or {}).get("ai", True) else None
-        texts = writer.merge(texts, ai, video, clip) if ai else {**texts, "writer": "templates"}
-        m["texts"] = {**(m.get("texts") or {}), **{k: texts[k] for k in
-                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context", "writer")
-                      if k in texts}}
+        old = m.get("texts") or {}
+        m["note"] = note
+        if texts["writer_failed"] and str(old.get("writer", "")).startswith("gemini") and bool(old.get("spicy")) == spicy:
+            _write_texts(d, m)
+            return {**m, "kept": texts["writer_reason"]}
+        current = m.get("hook")
+        known = (old.get("hook_sources") or {}).get(current)
+        sources = dict(texts.get("hook_sources") or {})
+        if m.get("hook_edited") and known:
+            sources.setdefault(current, known)
+        m["texts"] = {**old, **{k: texts[k] for k in
+                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context", "writer",
+                       "writer_note", "writer_failed", "sources") if k in texts},
+                      "hook_sources": sources, "ai_summary": texts.get("ai_summary", "")}
         m["hook_options"] = texts["hook_options"]
         if not m.get("hook_edited"):
             m["hook"] = texts["hook"]
         m["opts"] = {**(m.get("opts") or {}), "spicy": bool(spicy)}
         m["hook_pending"] = m["hook"]            # shown on the card until the Short is re-rendered
-        _write_texts(out_dir(video_id, key), m)
-        meta_mod.remember(hist_key, clip_ref, m["hook"], m["texts"]["yt_title"])
-        return m
+        if m.get("held"):
+            m["held"] = {**m["held"], "reason": texts["writer_note"] if texts["writer_failed"] else
+                         "Gemini has now written new texts. Re-render first to put the new hook on the video"}
+        _write_texts(d, m)
+    meta_mod.remember(hist_key, clip_ref, m["hook"], m["texts"]["yt_title"])
+    return m
 
 
 def update_texts(video_id: str, key: str, texts: dict) -> dict:
-    m = load_meta(video_id, key)
-    if not m:
-        raise FileNotFoundError
-    for k in ("yt_title", "yt_description", "ig_caption"):
-        if isinstance(texts.get(k), str):
-            m["texts"][k] = texts[k][:5000]
-    _write_texts(out_dir(video_id, key), m)
-    return m
+    with _meta_lock:
+        m = load_meta(video_id, key)
+        if not m:
+            raise FileNotFoundError
+        for k in TEXT_FIELDS:
+            if isinstance(texts.get(k), str):
+                new = texts[k][:5000]
+                # browsers send textareas with \n only: compare that way, so an untouched text isn't "edited"
+                if new.replace("\r\n", "\n") != str(m["texts"].get(k, "")).replace("\r\n", "\n"):
+                    m["texts"][k] = new
+                    m["texts"].setdefault("sources", {})[k] = "you"
+        _write_texts(out_dir(video_id, key), m)
+        return m
 
 
 def delete_output(video_id: str, key: str) -> None:

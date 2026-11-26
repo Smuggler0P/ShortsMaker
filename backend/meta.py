@@ -418,8 +418,9 @@ def build(clip: dict, video: dict, transcript: dict | None, seed: int | None = N
     yt_desc = "\n".join([title, "", credit, "", f"#shorts {pretty}"])
     ig_first = tpick[1][0] if len(tpick) > 1 else title       # a second, different line for Instagram
     ig_caption = "\n".join([ig_first, "", f"🎥 {video.get('channel') or ''} (link in bio / full stream on YouTube)", "",
-                            f"#reels {pretty} #gaming #streamer"])
+                            f"#reels {pretty}"])
     return {"hook": hook, "hook_source": hook_source, "hook_options": [t for t, _ in options],
+            "hook_sources": {t: {"by": src} for t, src in options},
             "yt_title": yt_title, "yt_description": yt_desc, "ig_caption": ig_caption,
             "hashtags": ["shorts"] + tags, "language": lang, "spicy": bool(spicy),
             "context": {"chat_subject": subj, "chat_word": word, "game": game}}
