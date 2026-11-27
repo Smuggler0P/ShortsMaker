@@ -314,6 +314,72 @@ def _update(item_id: str, **kw) -> dict | None:
     return None
 
 
+# --------------------------------------------------------------------------- #
+# posting limits: a few posts a day, spread out. Many posts in a short time look like spam, and posts that
+# were missed while the app was closed must not all go out together when it opens.
+# --------------------------------------------------------------------------- #
+DEFAULT_LIMITS = {"per_day": 2, "gap_hours": 4.0}      # per platform; 0 = no limit
+LATE_SLACK = 900          # posting takes minutes: this much less than the gap is still fine at posting time
+
+
+def _limits_file() -> Path:
+    return QUEUE_FILE.with_name("posting.json")
+
+
+def limits() -> dict:
+    try:
+        saved = json.loads(_limits_file().read_text(encoding="utf-8"))
+    except Exception:
+        saved = {}
+    return {**DEFAULT_LIMITS, **{k: saved[k] for k in DEFAULT_LIMITS if k in saved}}
+
+
+def set_limits(per_day: int, gap_hours: float) -> dict:
+    new = {"per_day": max(0, min(50, int(per_day))), "gap_hours": max(0.0, min(72.0, float(gap_hours)))}
+    _limits_file().parent.mkdir(parents=True, exist_ok=True)
+    _limits_file().write_text(json.dumps(new), encoding="utf-8")
+    return new
+
+
+def _post_times(q: list[dict], platform: str, now: float, waiting: bool, skip: str | None = None) -> list[float]:
+    """When this platform's posts went out or will go out. waiting=False: only what really happened (or is
+    already scheduled on YouTube), not what is still in our queue."""
+    out = []
+    for it in q:
+        if it["platform"] != platform or it["id"] == skip:
+            continue
+        if it["status"] == "done":
+            out.append(it.get("finished") or it["at"])
+        elif it["status"] == "scheduled":
+            out.append(it["at"])
+        elif it["status"] == "posting":
+            out.append(now)
+        elif it["status"] == "queued" and waiting and it["at"] > now - 120:     # "post now" a moment ago counts
+            out.append(it["at"])
+    return out
+
+
+def _day(t: float) -> tuple:
+    return time.localtime(t)[:3]
+
+
+def free_slot(wanted: float, taken: list[float], per_day: int, gap_hours: float, slack: float = 0.0) -> float:
+    """The first time at or after `wanted` that keeps the gap to every other post and the daily limit."""
+    gap = max(0.0, gap_hours * 3600 - slack)
+    t = wanted
+    for _ in range(1000):
+        if per_day and sum(_day(x) == _day(t) for x in taken) >= per_day:
+            y, m, d = _day(t)          # full day: same clock time the next day
+            lt = time.localtime(t)
+            t = time.mktime((y, m, d + 1, lt.tm_hour, lt.tm_min, lt.tm_sec, 0, 0, -1))
+            continue
+        near = [x for x in taken if abs(x - t) < gap - 1]
+        if not near:
+            return t
+        t = max(near) + gap
+    return t
+
+
 def enqueue(video_id: str, key: str, platform: str, at: float | None, settings: dict, force: bool = False) -> dict:
     """Add one post. Refuses a second post of the same Short to the same platform unless force."""
     if platform not in ("youtube", "instagram"):
@@ -326,9 +392,14 @@ def enqueue(video_id: str, key: str, platform: str, at: float | None, settings: 
                         and it["status"] in ("queued", "posting", "done", "scheduled"):
                     raise ValueError(f"Already {it['status']} on {platform}" +
                                      (f": {it.get('result', {}).get('url')}" if it.get("result") else ""))
+        now = time.time()
+        wanted = max(float(at or now), now)
+        lim = limits()
+        slot = free_slot(wanted, _post_times(q, platform, now, waiting=True), **lim)
+        moved = slot > wanted + 60
         item = {"id": uuid.uuid4().hex[:12], "video_id": video_id, "key": key, "platform": platform,
-                "at": float(at or time.time()), "status": "queued", "settings": settings,
-                "created": time.time(), "message": ""}
+                "at": float(slot), "status": "queued", "settings": settings, "created": now,
+                "message": "Moved to a later time by your posting limits" if moved else ""}
         q.append(item)
         _save_q(q)
     return item
@@ -443,6 +514,21 @@ def tick(outputs: Path, on_done) -> None:
             st["publish_at"] = it["at"]
         else:
             st.pop("publish_at", None)   # planned time already passed (e.g. after a wait): publish now
+        # missed while the app was closed (or waiting after a limit): never send several close together
+        lim, current = limits(), time.time()
+        if it["at"] <= current:
+            q = queue()
+            done = _post_times(q, it["platform"], current, waiting=False, skip=it["id"])
+            if free_slot(current, done, slack=LATE_SLACK, **lim) > current + 1:
+                slot = free_slot(current, _post_times(q, it["platform"], current, waiting=True, skip=it["id"]), **lim)
+                msg = "Moved by your posting limits to " + time.strftime("%d %b %H:%M", time.localtime(slot))
+                _update(it["id"], at=slot, message=msg)
+                try:
+                    on_done(it["video_id"], it["key"], it["platform"],
+                            {"status": "queued", "note": msg, "at_planned": int(slot)})
+                except Exception:
+                    pass
+                continue
         _update(it["id"], status="posting", message="Starting...", settings=st)
         try:
             _post_one(it, outputs, on_done)

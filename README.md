@@ -83,13 +83,35 @@ Add a free-tier Gemini API key under **Posting accounts → AI writer** (from [G
 
 Gemini analyzes the clip's transcript, top chat lines, viewer comments, channel history, and your style preferences to generate **5 hook options**, a **YouTube title**, a **description**, an **Instagram caption**, and **hashtags** (credit lines and stream links are always added by ShortsMaker).
 
-- **Channel Hook Style:** Configure hook types (`curiosity`, `reaction`, `quote`, `chat`, `funny`, `shock`, `question`, `roast`), custom instructions, favorite hooks, banned words, and hashtag rules per channel.
+- **Channel Hook Style:** Configure hook types (`curiosity`, `reaction`, `quote`, `chat`, `funny`, `shock`, `question`, `roast`), custom instructions, favorite hooks, banned words, longest hook, fixed hashtags for YouTube and (max 5) for Instagram, and hashtags never to use, per channel.
 - **Learn from Channel History:** Reads public Shorts/videos and top tags via `yt-dlp` (cached for 7 days in `data/research/`), plus up to 3 reference channels.
 - **Automatic Model Fallback:** If a Gemini model hits a quota limit, server error, timeout, or fails quality checks, ShortsMaker automatically falls back through other available models (within a 90 s budget per Short) before falling back to the built-in template writer.
 - **Visual Context (Optional):** Enable **Let Gemini see 3 frames** to send 3 safe/blurred frames for extra context.
 
 ### Template Writer (Offline Backup)
 When Gemini is off or unavailable, ShortsMaker builds hooks from timestamped viewer comments, shouted streamer quotes, chat spam patterns, and emotion-matched English/Hinglish templates—filtering slurs by default (with a per-Short **Spicy 🥵** toggle) and avoiding repeats via `data/text_history.json`.
+
+---
+
+## How a Short Starts
+Most viewers swipe away in the first seconds, so by default (step 2, all can be switched off):
+* **Start close to the key moment:** a new Short begins about 5 s before it and is at most 30 s long (at least
+  15 s; 10 s after the moment are always kept). A re-render keeps the times you gave it.
+* **Teaser:** 1.5 s of the moment play first, then the clip, with a short white flash between them.
+
+---
+
+## Titles and Hashtags
+Gemini is asked for titles that say what happens. A generic title ("... Ka Reaction Dekho") or one almost like an
+earlier one is **held** in an automatic batch, with a Yes / No question.
+
+Each channel's style has **fixed hashtags for YouTube** and **for Instagram**. They are used exactly as typed; free
+places (`#shorts` / `#reels` plus 4) get tags for the clip, without ones that fit every video (`viral`,
+`trending`...). Instagram gets at most 5: with 5 fixed ones, `#reels` is left out. An older "always use" list is
+copied into both fields. Saved tags apply to new Shorts and to **New hooks & titles**.
+
+No hashtag appears twice on a post: a clip tag equal to a fixed one is skipped (its place goes to another tag), and
+titles and caption lines carry none, so `#shorts` is only on the description's hashtag line.
 
 ---
 
@@ -102,6 +124,8 @@ Nothing is ever uploaded without your action—either clicking **Post** on a Sho
 | **YouTube Shorts** | MP4, title, description, tags, Gaming category, `cover.jpg` thumbnail | Native YouTube `publishAt` scheduling (works even when your PC is off). Up to 100 uploads/day. |
 | **Instagram Reels** | MP4 and Instagram caption with hashtags | Uses ShortsMaker's local queue (**app must stay running** until scheduled time). Up to 100 posts/day. |
 
+**Limits** (under *Posting queue*, per platform; default 2 a day, 4 h apart) apply to every post. A post that doesn't fit, or was missed while the app was closed, moves to the next free time.
+
 ### One-Time Account Setup
 - **YouTube:** Create a project in [Google Cloud Console](https://console.cloud.google.com/), enable **YouTube Data API v3**, configure an External OAuth consent screen (publish the app so tokens don't expire every 7 days), download a **Desktop app** OAuth client JSON to `secrets\client_secret.json`, and connect via **Posting accounts → Connect YouTube**.
 - **Instagram:** Ensure your account is **Business or Creator** linked to a **Facebook Page**. Create a Business app in [Meta for Developers](https://developers.facebook.com/apps/) with **Facebook Login for Business**, generate a User token in [Graph API Explorer](https://developers.facebook.com/tools/explorer/) (`instagram_basic`, `instagram_content_publish`, `pages_show_list`, `pages_read_engagement`, `business_management`), and paste your App ID, App Secret, and token into **Posting accounts → Connect Instagram**.
@@ -111,12 +135,11 @@ All credentials stay in `secrets\` (ignored by Git) and can be removed anytime w
 ---
 
 ## Running Tests
-
 ```bash
 .venv\Scripts\python -m pytest tests
 ```
 
-Runs the offline test suite covering segment-index parsing, layout crop geometry, webcam detection, caption cleanup, hook/hashtag generation, API safety, nudity blur rules and `ffmpeg` rendering, channel style, Gemini model fallback, held auto-posts, and mock YouTube/Instagram uploads.
+Runs 69 offline tests covering segment-index parsing, layout crop geometry, webcam detection, caption cleanup, hook/hashtag generation, API safety, nudity blur rules and `ffmpeg` rendering, channel style, Gemini model fallback, held auto-posts, and mock YouTube/Instagram uploads.
 
 ---
 
@@ -125,6 +148,8 @@ Runs the offline test suite covering segment-index parsing, layout crop geometry
 - Sound effects and background music support
 - Live face tracking for split-layout webcams
 - Analytics sync (views and likes) back into the app
+
+---
 
 ## Credits
 - Bundled fonts in `fonts/`: **Anton** and **Poppins** (Google Fonts, SIL Open Font License 1.1 — see `fonts/OFL-*.txt`).

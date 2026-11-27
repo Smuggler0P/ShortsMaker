@@ -196,6 +196,61 @@ def hashtags(stream_title: str, channel: str | None, emotion: str | None, limit:
     return list(dict.fromkeys(base))
 
 
+# titles / hooks that fit any clip: they tell the viewer nothing about what happens
+GENERIC = re.compile(
+    r"ka (\w+ )?reaction|ko bhi nahi pata|pagal ho gaya|ready nahi tha|end tak dekhna|"
+    r"was(n't| not) ready|wait for|watch till|got (totally |completely )?confused|"
+    r"something (very )?unexpected|itna paas aake|kisi ne socha|aisa nahi hona|ye kya (ho gaya|tha)|"
+    r"will never live this|couldn't believe|nobody expected|reacts? to (this|the) moment|you have to see",
+    re.IGNORECASE)
+SPAM_TAGS = {"youtube", "instagram", "viral", "trending", "explore", "memes", "fyp", "foryou", "reels", "shorts",
+             "youtubeshorts", "ytshorts", "video"}
+MAX_TAGS = 4          # plus #shorts / #reels
+IG_MAX = 5            # Instagram's announced limit of hashtags on one post
+
+
+def is_generic(text: str) -> bool:
+    return bool(GENERIC.search(text or ""))
+
+
+def weak_title(title: str, used: list[str]) -> str:
+    """Why this title shouldn't be posted without a look ("" = fine)."""
+    core = re.sub(r"#\w+", " ", title or "")
+    if is_generic(core):
+        return "The title is generic: it doesn't say what happens in the clip"
+    if any(similarity(core, re.sub(r"#\w+", " ", u)) >= 0.8 for u in used):
+        return "The title is almost the same as one already used on this channel"
+    return ""
+
+
+def pick_tags(tags: list[str], limit: int = MAX_TAGS) -> list[str]:
+    """A few real hashtags: no repeats, none of the ones that fit every video."""
+    return [t for t in dict.fromkeys(tags) if t and t not in SPAM_TAGS][:limit]
+
+
+_HASHTAG = re.compile(r"#(\w*[^\W\d_]\w*)")       # needs a letter: "#1" is not a hashtag
+
+
+def strip_hashtags(text: str) -> str:
+    """For titles and caption lines: hashtags go on the hashtag line only, so none appears twice. One at the
+    end is removed; one used as a word inside the sentence keeps the word."""
+    def word(m):
+        rest = _HASHTAG.sub("", m.string[m.end():])
+        return m.group(1) if any(c.isalnum() for c in rest) else ""
+    return re.sub(r"\s+", " ", _HASHTAG.sub(word, text or "")).strip()
+
+
+def platform_tags(first: str, fixed: list[str], auto: list[str], never: list[str]) -> list[str]:
+    """One platform's hashtags: #shorts / #reels (first), the user's fixed ones exactly as typed, then tags
+    for this clip while there is room. On Instagram, #reels makes room when the fixed ones fill the limit."""
+    fixed = [t for t in dict.fromkeys(fixed) if t != first and t not in never]
+    extra = [t for t in pick_tags(auto, len(auto)) if t not in fixed and t not in never]
+    tags = fixed + extra[:max(0, MAX_TAGS - len(fixed))]
+    if first == "reels" and len(tags) >= IG_MAX:
+        return tags[:IG_MAX]
+    return ([] if first in never else [first]) + tags
+
+
 # ------------------------------------------------------------------------------------------ helpers
 _EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿⌀-⏿️‍]")
 
@@ -409,9 +464,8 @@ def build(clip: dict, video: dict, transcript: dict | None, seed: int | None = N
     title = tpick[0][0] if tpick else f"{H} | {name}"
     if len(title) > 90:
         title = title[:87].rstrip() + "..."
-    yt_title = title + " #shorts" if len(title) <= 90 else title
 
-    tags = hashtags(video.get("title") or "", video.get("channel"), emo)
+    tags = pick_tags(hashtags(video.get("title") or "", video.get("channel"), emo))
     pretty = " ".join(f"#{t}" for t in tags)
     url = video.get("webpage_url") or f"https://www.youtube.com/watch?v={video.get('id')}"
     credit = f"Clipped from {video.get('channel') or 'the'} live stream: {url}&t={int(clip['start'])}s"
@@ -421,6 +475,6 @@ def build(clip: dict, video: dict, transcript: dict | None, seed: int | None = N
                             f"#reels {pretty}"])
     return {"hook": hook, "hook_source": hook_source, "hook_options": [t for t, _ in options],
             "hook_sources": {t: {"by": src} for t, src in options},
-            "yt_title": yt_title, "yt_description": yt_desc, "ig_caption": ig_caption,
+            "yt_title": title, "yt_description": yt_desc, "ig_caption": ig_caption,
             "hashtags": ["shorts"] + tags, "language": lang, "spicy": bool(spicy),
             "context": {"chat_subject": subj, "chat_word": word, "game": game}}

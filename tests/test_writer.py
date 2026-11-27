@@ -100,7 +100,7 @@ def test_write_merges_and_filters(monkeypatch):
     assert ai["hashtags"] == ["ishowspeed", "gta6", "nikobellic"]
     texts = writer.merge(meta.build(CLIP, VIDEO, {"mode": "en", "segments": []}), ai, VIDEO, CLIP)
     assert texts["hook"] == "NIKO SHOWED UP AND SPEED FROZE 😳" and texts["writer"] == "gemini:gemini-3-flash"
-    assert texts["yt_title"].endswith("#shorts") and "t=6061s" in texts["yt_description"]   # credit link is ours
+    assert "#" not in texts["yt_title"] and "t=6061s" in texts["yt_description"]   # credit link is ours
     assert texts["ig_caption"].startswith("Chat went feral") and texts["hashtags"][0] == "shorts"
     assert len(texts["hook_options"]) > 4                                               # template options appended
 
