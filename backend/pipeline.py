@@ -23,6 +23,7 @@ from pathlib import Path
 import captions
 import layout as layout_mod
 import meta as meta_mod
+import opening
 import render as render_mod
 import style as style_mod
 import writer
@@ -111,6 +112,7 @@ def new_texts(video: dict, clip: dict, transcript: dict | None, spicy: bool, use
     texts["writer_reason"] = reason
     texts["writer_note"] = report.get("reason") or ""
     texts["sources"] = {k: texts["writer"] for k in TEXT_FIELDS}
+    texts["weak"] = meta_mod.weak_title(texts.get("yt_title", ""), used)
     return texts
 
 
@@ -135,6 +137,11 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
     d.mkdir(parents=True, exist_ok=True)
     prev = load_meta(vid, key) or {}
     s, e = float(clip["start"]), float(clip["end"])
+    # a new Short starts close to the key moment; a re-render keeps the times it was given
+    if not clip.get("key") and opts.get("tight_start", True) and clip.get("cause") is not None:
+        full_s, full_e = s, e
+        s, e = opening.tight_window(s, e, float(clip["cause"]), float(opts.get("max_len", 30)))
+        clip = {**clip, "start": s, "end": e, "orig_start": full_s, "orig_end": full_e}
     work = WORK / f"{vid}_{key}"
     t_all = time.time()
     timings = {}
@@ -241,12 +248,20 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
             (work / "render").mkdir(parents=True, exist_ok=True)
             hp = work / "render" / "hook.png"
             hw, hh = captions.render_hook_png(hook, hp, captions.EMOTION_COLORS.get(clip.get("dominant"), "FFE600"))
-            hs = float(opts.get("hook_secs", 3.5))
-            hook_png = {"path": str(hp), "w": hw, "h": hh, "y": int(pos["hook_y"]),
-                        "secs": (e - s) if hs <= 0 else min(hs, e - s)}
-        ass = captions.build_ass(tr["words"] if opts.get("captions", True) else [], e - s, {
+            hook_png = {"path": str(hp), "w": hw, "h": hh, "y": int(pos["hook_y"])}
+        cause = float(clip["cause"]) - s if clip.get("cause") is not None else None
+        teaser = opening.teaser_window(cause, e - s, tr.get("words")) if opts.get("teaser", True) else None
+        lead = teaser[1] - teaser[0] if teaser else 0.0       # the clip starts this late in the finished Short
+        out_len = e - s + lead
+        hs = float(opts.get("hook_secs", 3.5))
+        if hs > 0:
+            hs += lead                                        # the hook stays up through the teaser and after
+        if hook_png:
+            hook_png["secs"] = out_len if hs <= 0 else min(hs, out_len)
+        words = opening.shift_words(tr["words"], teaser) if opts.get("captions", True) else []
+        ass = captions.build_ass(words, out_len, {
             "caption_y": pos["caption_y"], "hook_y": pos["hook_y"], "hook": "" if hook_png else hook,
-            "hook_secs": float(opts.get("hook_secs", 3.5)), "emotion": clip.get("dominant"),
+            "hook_secs": hs, "emotion": clip.get("dominant"),
             "font_size": int(opts.get("caption_size", 112)), "max_words": int(opts.get("max_words", 3))})
         short = d / "short.mp4"
         safety_info = {"enabled": False}
@@ -278,13 +293,16 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
             except Exception as ex:      # never block a Short because the scanner failed, but say so
                 safety_info = {"enabled": True, "error": str(ex)[:200]}
                 log(f"Safety scan failed ({ex}); rendered WITHOUT blur - review before posting")
+        if teaser:
+            ropts["_teaser"] = teaser
         r = render_mod.render(src, s, e, lay, det, ass, short, work / "render", ropts, log=log)
-        render_mod.cover(short, min(1.2, (e - s) / 2), d / "cover.jpg")
+        render_mod.cover(short, min(1.2, out_len / 2), d / "cover.jpg")
         timings["render"] = round(time.time() - t, 1)
         timings["total"] = round(time.time() - t_all, 1)
 
         m = {"video": {k: video.get(k) for k in ("id", "title", "channel", "url")}, "channel_id": channel_id,
-             "key": key, "rank": clip.get("rank"), "start": s, "end": e, "duration": round(e - s, 2),
+             "key": key, "rank": clip.get("rank"), "start": s, "end": e, "duration": round(out_len, 2),
+             "lead": round(lead, 2), "teaser_at": teaser[0] if teaser else None,
              "orig_start": clip.get("orig_start", prev.get("orig_start", s)),
              "orig_end": clip.get("orig_end", prev.get("orig_end", e)),
              "emotion": clip.get("dominant"), "score": clip.get("score"), "cause": clip.get("cause"),
@@ -368,10 +386,10 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 if platforms:
                     plan = {"platforms": platforms, "at": at_batch, "every_hours": float(ap.get("every_hours", 0)),
                             "privacy": ap.get("privacy", "public"), "category": ap.get("category", "gaming")}
-                    if m["texts"].get("writer_failed"):        # the user decides: post template text or not
-                        hold_post(video["id"], m["key"], {**plan, "reason": m["texts"].get("writer_note", "")})
-                        _clip_state(jid, i, message="Done; Gemini failed, so this Short waits for your Yes / No "
-                                                    "before posting")
+                    why = hold_reason(m["texts"])
+                    if why:                                    # the user decides: post these texts or not
+                        hold_post(video["id"], m["key"], {**plan, "reason": why})
+                        _clip_state(jid, i, message=f"Done; waits for your Yes / No before posting. {why}")
                     else:
                         errors = queue_posts(video["id"], m["key"], plan)
                         if errors:
@@ -380,6 +398,13 @@ def _run(jid: str, video: dict, clips: list[dict], opts: dict):
                 traceback.print_exc()
                 _clip_state(jid, i, status="error", message=str(exc)[:400])
         _set(jid, status="done", finished=time.time())
+
+
+def hold_reason(texts: dict) -> str:
+    """Why an auto-post must wait for the user ("" = it may go)."""
+    if texts.get("writer_failed"):
+        return "Gemini failed: " + (texts.get("writer_note") or "no answer")
+    return texts.get("weak") or ""
 
 
 def queue_posts(video_id: str, key: str, plan: dict) -> list[str]:
@@ -391,9 +416,9 @@ def queue_posts(video_id: str, key: str, plan: dict) -> list[str]:
             at = plan.get("at")
             if at is None:
                 at = publish.next_slots(1, float(plan.get("every_hours", 0)), platform=platform)[0]
-            publish.enqueue(video_id, key, platform, at,
-                            {"privacy": plan.get("privacy", "public"), "category": plan.get("category", "gaming")})
-            record_post(video_id, key, platform, {"status": "queued", "at_planned": int(at)})
+            it = publish.enqueue(video_id, key, platform, at,
+                                 {"privacy": plan.get("privacy", "public"), "category": plan.get("category", "gaming")})
+            record_post(video_id, key, platform, {"status": "queued", "at_planned": int(it["at"])})
         except Exception as exc:
             errors.append(f"{platform}: {exc}")
     return errors
@@ -518,7 +543,7 @@ def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool,
         if not safe.get("enabled") or safe.get("error"):
             return None
         cause = float(m["cause"]) - m["start"] if m.get("cause") is not None else None
-        return _frames(str(d / "short.mp4"), 0.0, m["end"] - m["start"], cause, w=360, h=640)
+        return _frames(str(d / "short.mp4"), float(m.get("lead") or 0), m["end"] - m["start"], cause, w=360, h=640)
     # outside the lock: Gemini can take a while, and posting must be able to update meta.json meanwhile
     texts = new_texts(video, clip, m.get("transcript"), spicy, used, use_ai=(m.get("opts") or {}).get("ai", True),
                       channel_id=m.get("channel_id"), note=note, frames=frames, fresh=fresh, force=force, seed=seed)
@@ -537,7 +562,7 @@ def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool,
         if m.get("hook_edited") and known:
             sources.setdefault(current, known)
         m["texts"] = {**old, **{k: texts[k] for k in
-                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context", "writer",
+                      ("yt_title", "yt_description", "ig_caption", "hashtags", "language", "spicy", "context", "writer", "weak",
                        "writer_note", "writer_failed", "sources") if k in texts},
                       "hook_sources": sources, "ai_summary": texts.get("ai_summary", "")}
         m["hook_options"] = texts["hook_options"]

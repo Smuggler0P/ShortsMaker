@@ -1,5 +1,6 @@
 """Channel style, channel research, Gemini model fallback, who-wrote-what and the auto-post Yes / No."""
 import json
+import re
 
 import pytest
 
@@ -195,3 +196,54 @@ def test_style_api(monkeypatch, tmp_path):
     assert c.get("/api/held").json() == []
     assert c.post("/api/outputs/OIeLbmyraRQ/r01/held", json={"post": True}).status_code == 404
     assert json.loads(json.dumps(r.json()))["instructions"] == "short"
+
+
+def test_fixed_hashtags_per_platform(monkeypatch):
+    saved = style.save("IShowSpeed", {"yt_tags": "#youtube, speed", "ig_tags": "a1 a2 a3 a4 a5 a6", "never_tags": "a2"})
+    assert saved["yt_tags"] == ["youtube", "speed"] and saved["ig_tags"] == ["a1", "a3", "a4", "a5"]
+    templates = pipeline.new_texts(VIDEO, CLIP, None, False, [])
+    connect(monkeypatch)
+    answers(monkeypatch, {})
+    ai = pipeline.new_texts(VIDEO, CLIP, None, False, [])
+    assert ai["writer"].startswith("gemini")
+    for texts in (templates, ai):
+        yt = texts["yt_description"].split("\n")[-1].split()
+        ig = texts["ig_caption"].split("\n")[-1].split()
+        assert yt[:3] == ["#shorts", "#youtube", "#speed"] and len(yt) <= 5      # typed ones stay, even "youtube"
+        assert ig == ["#reels", "#a1", "#a3", "#a4", "#a5"]
+        assert [f"#{t}" for t in texts["hashtags"]] == yt                        # YouTube's tags
+    style.save("IShowSpeed", {"ig_tags": "b1 b2 b3 b4 b5"})
+    ig = pipeline.new_texts(VIDEO, CLIP, None, False, [])["ig_caption"].split("\n")[-1].split()
+    assert ig == ["#b1", "#b2", "#b3", "#b4", "#b5"]                             # Instagram's limit of 5
+
+
+def test_old_always_tags_fill_both_fields():
+    path = style.STYLE_DIR / f"{style.key('Old')}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"always_tags": ["carryislive", "viral", "youtube", "gta6"]}), encoding="utf-8")
+    s = style.load("Old")
+    assert s["yt_tags"] == s["ig_tags"] == ["carryislive", "gta6"] and "always_tags" not in s
+    style.save("Old", {"yt_tags": [], "ig_tags": []})                            # emptied by hand: stays empty
+    assert style.load("Old")["yt_tags"] == [] and style.load("Old")["ig_tags"] == []
+
+
+def test_no_hashtag_appears_twice(monkeypatch):
+    assert meta.strip_hashtags("Speed Is Done 😂 #shorts #speed") == "Speed Is Done 😂"
+    assert meta.strip_hashtags("What #GTA6 Did To Speed #gta6") == "What GTA6 Did To Speed"
+    assert meta.strip_hashtags("He Is #1 Now") == "He Is #1 Now"
+    fixed = "#GTA6, gta6, IShowSpeed, shorts, reels"
+    style.save("IShowSpeed", {"yt_tags": fixed, "ig_tags": fixed})
+    templates = pipeline.new_texts(VIDEO, CLIP, None, False, [])
+    connect(monkeypatch)
+    reply = gemini_reply({**GOOD, "yt_title": "Niko Walked In On Speed #gta6 #Shorts",
+                          "yt_line": "Speed sees Niko #ishowspeed", "ig_line": "Who saw this coming? #GTA6 #reels",
+                          "hashtags": ["#IShowSpeed", "GTA6", "gta6", "shorts", "nikobellic", "NikoBellic"]})
+    answers(monkeypatch, {m: reply for m in ALL})
+    ai = pipeline.new_texts(VIDEO, CLIP, None, False, [])
+    assert ai["writer"].startswith("gemini")
+    for texts in (templates, ai):
+        for post in (texts["yt_title"] + " " + texts["yt_description"], texts["ig_caption"]):
+            tags = re.findall(r"#\w+", post.lower())
+            assert len(tags) == len(set(tags)) and "#gta6" in tags and "#ishowspeed" in tags, post
+    assert "#nikobellic" in ai["yt_description"] and "#nikobellic" in ai["ig_caption"]      # the free place is used
+

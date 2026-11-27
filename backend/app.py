@@ -149,6 +149,9 @@ class Options(BaseModel):
     use_channel_layout: bool = True
     safety: bool = True                # blur exposed nudity (Instagram/YouTube community guidelines)
     spicy: bool = False                # bolder hooks/titles with spicy emojis (per Short toggle)
+    tight_start: bool = True           # new Shorts start close to the key moment
+    max_len: float = 30.0              # longest new Short in seconds (with tight_start); 0 = no limit
+    teaser: bool = True                # play ~1.5 s of the key moment first
     # {"youtube": bool, "instagram": bool, "every_hours": float (0.5 = 30 min), "start": unix|None (first post),
     #  "times": {clip_key: unix} (custom time per Short), "privacy": ..., "category": ...}
     auto_post: dict | None = None
@@ -181,6 +184,7 @@ class Options(BaseModel):
         d["caption_size"] = max(60, min(180, d["caption_size"]))
         d["max_words"] = max(1, min(6, d["max_words"]))
         d["hook_secs"] = max(0.0, min(60.0, d["hook_secs"]))
+        d["max_len"] = max(0.0, min(180.0, d["max_len"]))
         return d
 
 
@@ -357,7 +361,8 @@ class StyleBody(BaseModel):
     types: list[str] = []
     instructions: str = ""
     examples: list[str] = []
-    always_tags: list[str] = []
+    yt_tags: list[str] = []
+    ig_tags: list[str] = []
     never_tags: list[str] = []
     banned: list[str] = []
     max_words: int = 6
@@ -545,6 +550,21 @@ def post(body: PostBody):
     if not out and errors:
         raise HTTPException(400, " · ".join(errors))
     return {"queued": out, "errors": errors}
+
+
+class Limits(BaseModel):
+    per_day: int
+    gap_hours: float
+
+
+@app.get("/api/publish/limits")
+def get_limits():
+    return publish.limits()
+
+
+@app.post("/api/publish/limits")
+def save_limits(body: Limits):
+    return publish.set_limits(body.per_day, body.gap_hours)
 
 
 @app.get("/api/queue")

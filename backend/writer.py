@@ -179,8 +179,9 @@ def _style_block(ctx: dict) -> str:
                    "other videos:\n" + "\n".join(f"- {e}" for e in st["examples"]))
     if st.get("banned"):
         out.append("Never use these words or phrases: " + ", ".join(st["banned"]))
-    if st.get("always_tags"):
-        out.append("These hashtags are added automatically, don't spend places on them: " + ", ".join(st["always_tags"]))
+    fixed = list(dict.fromkeys((st.get("yt_tags") or []) + (st.get("ig_tags") or [])))
+    if fixed:
+        out.append("These hashtags are added automatically, don't spend places on them: " + ", ".join(fixed))
     if st.get("never_tags"):
         out.append("Never use these hashtags: " + ", ".join(st["never_tags"]))
     if ctx["note"]:
@@ -256,15 +257,20 @@ Write:
    say what is uncertain.
 2. "hooks": 5 different hook lines for the text box at the top of the video. Each has "text" (max
    {ctx['style'].get('max_words', 6)} words, ALL CAPS, 1-2 emojis at the end) and "type" (one of: {types}).
-   Make viewers want to watch to the end. Put the one that fits the moment best first.
-3. "yt_title": a YouTube Shorts title, max 70 characters, Title Case unless the owner's style says otherwise,
-   1 emoji, may include the streamer's name. Exciting but TRUE to the clip.
+   Make viewers want to watch to the end. Each says WHO or WHAT concretely: the thing, action or words in this clip
+   (a car crash, a number, a name, a line that was said). Put the most concrete one first.
+3. "yt_title": a YouTube Shorts title without hashtags, max 70 characters, Title Case unless the owner's style says otherwise,
+   1 emoji, may include the streamer's name. Exciting but TRUE to the clip. A reader must learn what happens:
+   name the event or quote the line.
 4. "yt_line": one or two sentences for the YouTube description about what happens (no links, no hashtags).
-5. "ig_line": one catchy line for the Instagram caption, different from the title, 1-2 emojis.
-6. "hashtags": 5-8 lowercase hashtags without '#' that fit THIS clip: streamer, game/event, topic. Prefer the
+5. "ig_line": one catchy line (no hashtags) for the Instagram caption, different from the title, 1-2 emojis, ending in a short
+   question about this clip that viewers can answer in a comment.
+6. "hashtags": 3-5 lowercase hashtags without '#' that fit THIS clip: streamer, game/event, topic. Prefer the
    channel's own hashtags when they fit. No spaces, no generic spam.
 
 Rules, in order of importance:
+- No filler that fits any video, in hooks or title: "ka reaction dekho", "ko bhi nahi pata tha", "pagal ho gaya",
+  "ready nahi tha", "end tak dekhna", "wait for it", "got confused", "something unexpected", "ye kya ho gaya".
 - Truth: never promise or claim something this clip doesn't show. When unsure, stay with curiosity or the
   reaction instead of inventing an event.
 - Never use slurs, hate, or claims about real people that the clip doesn't show.
@@ -404,7 +410,7 @@ def _check(out: dict, ctx: dict) -> dict:
             hooks.append(h)
             if str(kind or "").lower() in style_mod.HOOK_TYPES:
                 types[h] = str(kind).lower()
-    title = re.sub(r"\s+", " ", str(out.get("yt_title", ""))).strip().strip('"')
+    title = meta.strip_hashtags(str(out.get("yt_title", ""))).strip('"')
     if len(hooks) < 2 or not title or len(title) > 95 or not meta.clean_ok(title, spicy) \
             or style_mod.is_banned(title, st):
         raise GeminiError("bad_answer", "answer didn't pass the checks (hooks/title)")
@@ -415,8 +421,9 @@ def _check(out: dict, ctx: dict) -> dict:
             tags.append(t)
 
     def line(key, limit):
-        text = str(out.get(key, ""))[:limit].strip()
+        text = meta.strip_hashtags(str(out.get(key, "")))[:limit].strip()
         return text if meta.clean_ok(text, spicy) and not style_mod.is_banned(text, st) else ""
+    hooks.sort(key=meta.is_generic)                    # specific hooks first (stable: Gemini's order otherwise)
     return {"hooks": hooks[:5], "hook_types": types, "yt_title": title[:95], "yt_line": line("yt_line", 400),
             "ig_line": line("ig_line", 200), "hashtags": tags[:8],
             "summary": re.sub(r"\s+", " ", str(out.get("summary", "")))[:300].strip()}
@@ -507,13 +514,13 @@ def merge(texts: dict, ai: dict, video: dict, clip: dict, style: dict | None = N
     st = {**style_mod.DEFAULTS, **(style or {})}
     name = video.get("channel") or ""
     backup = [t for t in texts.get("hashtags", []) if t != "shorts"] if len(ai["hashtags"]) < 3 else []
-    tags = [t for t in dict.fromkeys(st["always_tags"] + ai["hashtags"] + backup)
-            if t != "shorts" and t not in st["never_tags"]][:10]
-    pretty = " ".join(f"#{t}" for t in tags)
+    auto = ai["hashtags"] + backup
+    yt_tags = meta.platform_tags("shorts", st["yt_tags"], auto, st["never_tags"])
+    ig_tags = meta.platform_tags("reels", st["ig_tags"], auto, st["never_tags"])
+    yt_hash, ig_hash = (" ".join(f"#{t}" for t in x) for x in (yt_tags, ig_tags))
     url = video.get("webpage_url") or video.get("url") or f"https://www.youtube.com/watch?v={video.get('id')}"
     credit = f"Clipped from {name or 'the'} live stream: {url}&t={int(float(clip['start']))}s"
     title = ai["yt_title"]
-    yt_title = title + " #shorts" if len(title) <= 88 and "#shorts" not in title.lower() else title
     others = [h for h in texts.get("hook_options", []) if not style_mod.is_banned(h, st)
               and all(meta.similarity(h, a) < 0.6 for a in ai["hooks"])]
     options = (ai["hooks"] + others)[:7]
@@ -522,8 +529,8 @@ def merge(texts: dict, ai: dict, video: dict, clip: dict, style: dict | None = N
                     for h in ai["hooks"]})
     return {**texts, "hook": ai["hooks"][0], "hook_source": "gemini", "hook_options": options,
             "hook_sources": sources, "ai_summary": ai.get("summary", ""),
-            "yt_title": yt_title,
-            "yt_description": "\n".join([title, "", ai["yt_line"], "", credit, "", f"#shorts {pretty}"]).replace("\n\n\n", "\n\n"),
+            "yt_title": title,
+            "yt_description": "\n".join([ai["yt_line"] or title, "", credit, "", yt_hash]),
             "ig_caption": "\n".join([ai["ig_line"] or title, "", f"🎥 {name} (link in bio / full stream on YouTube)", "",
-                                     f"#reels {pretty}"]),
-            "hashtags": ["shorts"] + tags, "writer": f"gemini:{ai['model']}"}
+                                     ig_hash]),
+            "hashtags": yt_tags, "writer": f"gemini:{ai['model']}"}

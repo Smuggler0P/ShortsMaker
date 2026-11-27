@@ -160,6 +160,9 @@
         <label class="row"><input type="checkbox" id="o_caps" checked> Burn in captions</label>
         <label class="row"><input type="checkbox" id="o_chan" checked> Use layout saved for this channel</label>
         <label class="row"><input type="checkbox" id="o_safe" checked> Blur nudity (safety scan)</label>
+        <label class="row" title="New Shorts start about 5 s before the key moment"><input type="checkbox" id="o_tight" checked> Start close to the key moment</label>
+        <label class="row" title="Plays 1.5 s of the key moment first, then the clip"><input type="checkbox" id="o_teaser" checked> Teaser at the start</label>
+        <label>Longest Short<select id="o_len"><option value="20">20 s</option><option value="30" selected>30 s</option><option value="45">45 s</option><option value="0">No limit</option></select></label>
       </div>
       <details id="styleBox" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
         <summary style="cursor:pointer;font-weight:600;font-size:13px">Hook &amp; title style <span class="muted" id="styleSummary" style="font-weight:400"></span></summary>
@@ -168,7 +171,8 @@
         <div class="stylegrid">
           <label>Your instructions<textarea id="st_instructions" maxlength="800" placeholder="e.g. Hinglish, short, like talking to a friend. No 'wait for it'."></textarea></label>
           <label>Hooks you like, one per line (their style is copied, not their words)<textarea id="st_examples"></textarea></label>
-          <label>Hashtags to always use<input id="st_always" placeholder="carryminati, gta6"></label>
+          <label title="Used as typed on every YouTube Short. Free places (about 5 in total) get tags for the clip.">YouTube fixed hashtags<input id="st_yt" placeholder="carryminati, gta6"></label>
+          <label title="Used as typed on every Reel. Instagram allows 5: free places get tags for the clip.">Instagram fixed hashtags (max 5)<input id="st_ig" placeholder="carryminati, gtaclips"></label>
           <label>Hashtags to never use<input id="st_never" placeholder="viral, fyp"></label>
           <label>Words or phrases to never use, one per line<textarea id="st_banned"></textarea></label>
           <label>Extra channels to learn from: links, one per line, up to 3<textarea id="st_refs" placeholder="https://www.youtube.com/@name"></textarea></label>
@@ -210,12 +214,18 @@
     <div class="shorts" id="shorts"></div>
   </div>
   <h2>Posting queue <span class="muted" style="font-weight:400;font-size:13px">· scheduled Instagram posts go out only while ShortsMaker is running; YouTube schedules are kept by YouTube itself</span></h2>
+  <div class="bar" style="font-size:13px">
+    <b>Limits, per platform:</b>
+    <label class="row">at most <select id="lim_day"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="0">no limit</option></select> posts a day</label>
+    <label class="row">at least <select id="lim_gap"><option value="0">0 h</option><option value="1">1 h</option><option value="2">2 h</option><option value="3">3 h</option><option value="4">4 h</option><option value="6">6 h</option><option value="12">12 h</option></select> apart</label>
+    <span class="muted" style="font-size:12px">Extra and missed posts move to the next free time.</span>
+  </div>
   <div class="card" id="queue"><span class="muted">Nothing queued.</span></div>
 </main>
 
 <dialog id="heldDlg" style="width:660px">
-  <b>Gemini failed. Post with template text?</b>
-  <div class="muted" style="font-size:12px;margin-top:4px">These Shorts were set to post automatically, but Gemini could not write their texts. Nothing is posted until you say Yes.</div>
+  <b>Check these before posting</b>
+  <div class="muted" style="font-size:12px;margin-top:4px">These Shorts were set to post automatically, but Gemini failed or the title is weak. Nothing is posted until you say Yes.</div>
   <div id="heldList"></div>
   <div class="bar" style="margin-bottom:0"><span style="margin-left:auto"></span><button id="heldLater" title="They stay waiting; answer on each Short's card">Decide later</button></div>
 </dialog>
@@ -430,12 +440,20 @@ async function refreshQueue(soon) {
   }, active ? 5000 : 3000);
 }
 
+async function loadLimits() {
+  const l = await api("/api/publish/limits");
+  $("#lim_day").value = l.per_day; $("#lim_gap").value = l.gap_hours;
+}
+$("#lim_day").onchange = $("#lim_gap").onchange = () =>
+  api("/api/publish/limits", { per_day: Number($("#lim_day").value), gap_hours: Number($("#lim_gap").value) }).catch((e) => alert(e.message));
+
 async function init() {
   CFG = await api("/api/config");
   $("#enc").textContent = CFG.encoder === "h264_qsv" ? "Encoder: Intel Quick Sync (GPU)" : "Encoder: CPU (libx264)";
   $("#o_layout").innerHTML += CFG.layouts.map((l) => `<option value="${l.id}">${esc(l.label)}</option>`).join("");
   await loadAccounts().catch(() => {});
   refreshQueue(false).catch(() => {});
+  loadLimits().catch(() => {});
   showHeld().catch(() => {});
   await loadSources();
   const v = new URLSearchParams(location.search).get("v");
@@ -475,11 +493,14 @@ async function loadStyle() {
   const r = await api(`/api/styles/${id}`);
   if (SRC.video.id !== id) return;
   const s = r.style;
+  // an app that wasn't restarted after an update would drop the new fields when saving: don't let it
+  if (!s.yt_tags) throw new Error("Close ShortsMaker and start run.bat again, then reload this page.");
   $("#st_types").innerHTML = Object.entries(r.types).map(([k, d]) =>
     `<label title="${esc(d)}"><input type="checkbox" value="${k}" ${s.types.includes(k) ? "checked" : ""}> ${k[0].toUpperCase() + k.slice(1)}</label>`).join("");
   $("#st_instructions").value = s.instructions;
   $("#st_examples").value = s.examples.join("\n");
-  $("#st_always").value = s.always_tags.join(", ");
+  $("#st_yt").value = s.yt_tags.join(", ");
+  $("#st_ig").value = s.ig_tags.join(", ");
   $("#st_never").value = s.never_tags.join(", ");
   $("#st_banned").value = s.banned.join("\n");
   $("#st_refs").value = s.refs.join("\n");
@@ -492,7 +513,7 @@ async function loadStyle() {
   showResearch(r.research);
 }
 function showStyleSummary(channel, s) {
-  const set = s.types.length || s.instructions || s.examples.length || s.always_tags.length || s.never_tags.length || s.banned.length;
+  const set = s.types.length || s.instructions || s.examples.length || s.yt_tags.length || s.ig_tags.length || s.never_tags.length || s.banned.length;
   $("#styleSummary").textContent = `· ${channel || "this channel"} · ${set ? "your style is saved" : "automatic"}`;
 }
 function showResearch(f) {
@@ -510,14 +531,17 @@ async function saveStyle() {
   const channel = SRC.video.channel;
   const s = await api(`/api/styles/${SRC.video.id}`, {
     types: $$("#st_types input:checked").map((i) => i.value), instructions: $("#st_instructions").value,
-    examples: lines($("#st_examples").value), always_tags: tagList($("#st_always").value), never_tags: tagList($("#st_never").value),
+    examples: lines($("#st_examples").value), yt_tags: tagList($("#st_yt").value), ig_tags: tagList($("#st_ig").value), never_tags: tagList($("#st_never").value),
     banned: lines($("#st_banned").value), refs: lines($("#st_refs").value), max_words: Number($("#st_words").value),
     learn: $("#st_learn").checked, frames: $("#st_frames").checked });
   STYLE_DIRTY = false;
+  $("#st_yt").value = s.yt_tags.join(", ");          // show what was really saved (cleaned, Instagram max 5)
+  $("#st_ig").value = s.ig_tags.join(", ");
   showStyleSummary(channel, s);
 }
 $("#styleBox").oninput = () => { STYLE_DIRTY = true; $("#st_msg").textContent = "Not saved yet"; };
 $("#st_save").onclick = async () => {
+  if (!SRC || STYLE_FOR !== SRC.video.id) return;      // the style didn't load: nothing to save
   try { await saveStyle(); $("#st_msg").textContent = "Saved. Used for new Shorts and for New hooks & titles."; }
   catch (e) { alert(e.message); }
 };
@@ -620,6 +644,7 @@ function options() {
   return { layout: $("#o_layout").value, caption_mode: $("#o_mode").value, caption_size: Number($("#o_size").value),
            max_words: Number($("#o_words").value), hook: hs >= 0, hook_secs: Math.max(0, hs), fps: Number($("#o_fps").value),
            captions: $("#o_caps").checked, use_channel_layout: $("#o_chan").checked, safety: $("#o_safe").checked,
+           tight_start: $("#o_tight").checked, teaser: $("#o_teaser").checked, max_len: Number($("#o_len").value),
            auto_post: ($("#ap_yt").checked || $("#ap_ig").checked) ? { youtube: $("#ap_yt").checked, instagram: $("#ap_ig").checked,
              every_hours: Number($("#ap_every").value), privacy: $("#ap_priv").value,
              start: $("#ap_mode").value === "every" ? fromLocalInput($("#ap_start").value) : null,
@@ -946,7 +971,8 @@ $("#cropApply").onclick = () => {
 let BL = null;
 const bv = () => $("#bVid");
 function openBlur(m, el) {
-  BL = { m, el, items: (m.manual_blur || []).map((b) => ({ s: +(b.t0 - m.start).toFixed(2), e: +(b.t1 - m.start).toFixed(2), box: [...b.box] })),
+  const lead = m.lead || 0;     // the teaser: the clip itself begins this late in the video
+  BL = { m, el, items: (m.manual_blur || []).map((b) => ({ s: +(b.t0 - m.start + lead).toFixed(2), e: +(b.t1 - m.start + lead).toFixed(2), box: [...b.box] })),
          draft: null, sel: -1 };
   bv().src = `/files/${SRC.video.id}/${m.key}/short.mp4?v=${m.rendered}`;
   bv().currentTime = 0;
@@ -955,7 +981,7 @@ function openBlur(m, el) {
   // where the scanner was unsure (frame classifier) or blurred something itself: worth a look
   const sf = m.safety || {};
   const jump = (arr, label) => arr.length ? `<div><span class="muted">${label}:</span> ${arr.map((x) =>
-    `<button class="small" data-jump="${x.t0}">${(+x.t0).toFixed(1)}–${(+x.t1).toFixed(1)} s</button>`).join(" ")}</div>` : "";
+    `<button class="small" data-jump="${+x.t0 + lead}">${(+x.t0 + lead).toFixed(1)}–${(+x.t1 + lead).toFixed(1)} s</button>`).join(" ")}</div>` : "";
   $("#bSus").innerHTML = jump(sf.suspects || [], "Check these moments") + jump(sf.blurred || [], "Auto-blurred") +
     (sf.enabled === false || sf.error ? `<div style="color:var(--warn)">Auto scan didn't run on this Short.</div>` : "") +
     `<div class="muted">Auto blur misses dark/CGI scenes. Watch the whole Short before posting.</div>`;
@@ -1038,8 +1064,14 @@ $("#bCancel").onclick = () => { bv().pause(); $("#blurDlg").close(); };
 $("#bApply").onclick = () => {
   if (BL.draft && !confirm("You drew a box but didn't press Add blur. Re-render without it?")) return;
   bv().pause(); $("#blurDlg").close();
-  const base = BL.m.start;
-  rerender(BL.m, BL.el, { manual_blur: BL.items.map((it) => ({ t0: +(base + it.s).toFixed(2), t1: +(base + it.e).toFixed(2), box: it.box })) });
+  // video time -> clip time. The first `lead` seconds are the teaser, which shows the clip from `teaser_at`:
+  // a box drawn there belongs to that moment (and then covers both places it appears)
+  const base = BL.m.start, lead = BL.m.lead || 0, at = BL.m.teaser_at || 0;
+  const spans = BL.items.flatMap((it) => [
+    ...(it.s < lead ? [{ s: at + it.s, e: at + Math.min(it.e, lead), box: it.box }] : []),
+    ...(it.e > lead ? [{ s: Math.max(it.s, lead) - lead, e: it.e - lead, box: it.box }] : []),
+  ]).filter((x) => x.e - x.s > 0.01);
+  rerender(BL.m, BL.el, { manual_blur: spans.map((x) => ({ t0: +(base + x.s).toFixed(2), t1: +(base + x.e).toFixed(2), box: x.box })) });
 };
 
 $("#importFile").onchange = async (e) => {

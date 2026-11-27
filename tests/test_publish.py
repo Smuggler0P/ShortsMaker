@@ -11,6 +11,7 @@ import publish
 def tmp_secrets(tmp_path, monkeypatch):
     monkeypatch.setattr(publish, "SECRETS", tmp_path / "secrets")
     monkeypatch.setattr(publish, "QUEUE_FILE", tmp_path / "queue.json")
+    publish.set_limits(0, 0)          # limits have their own tests
 
 
 class FakeResp:
@@ -229,3 +230,44 @@ def test_worker_posts_due_item(tmp_path, monkeypatch):
     publish._post_one(it, out, lambda v, k, p, info: got.update({p: info}))
     assert got["instagram"]["status"] == "done" and got["instagram"]["url"] == "u"
     assert publish.queue()[0]["status"] == "done"
+
+
+def _noon(days=1):
+    t = time.localtime(time.time() + days * 86400)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 8, 0, 0, 0, 0, -1))
+
+
+def test_posting_limits_spread_new_posts():
+    publish.set_limits(2, 4)
+    t = _noon()
+    ats = [publish.enqueue("abcdefghijk", f"r0{i}", "instagram", t, {})["at"] for i in range(3)]
+    assert ats[0] == t and ats[1] == pytest.approx(t + 4 * 3600)       # the gap
+    assert ats[2] == pytest.approx(t + 4 * 3600 + 86400, abs=3700) or ats[2] >= t + 86400 - 3700   # 2 a day
+    assert time.localtime(ats[2])[:3] != time.localtime(t)[:3]
+    assert publish.enqueue("abcdefghijk", "r09", "youtube", t, {})["at"] == t      # each platform on its own
+
+
+def test_missed_posts_do_not_go_out_together(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    keys = ["r01", "r02", "r03"]
+    for k in keys:
+        d = out / "abcdefghijk" / k
+        d.mkdir(parents=True)
+        (d / "short.mp4").write_bytes(b"v")
+        (d / "meta.json").write_text(json.dumps({"texts": {"ig_caption": "C"}}))
+        publish.enqueue("abcdefghijk", k, "instagram", None, {})
+    with publish._lock:                       # the app was closed: all three are overdue
+        q = publish._load_q()
+        for i, it in enumerate(q):
+            it["at"] = time.time() - 3600 * (3 - i)
+        publish._save_q(q)
+    publish.set_limits(5, 3)
+    sent, told = [], []
+    monkeypatch.setattr(publish, "instagram_upload", lambda *a, **k: sent.append(1) or {"id": "M", "url": "u"})
+    publish.tick(out, lambda v, k, p, info: told.append((k, info["status"])))
+    publish.tick(out, lambda *x: None)
+    q = {it["key"]: it for it in publish.queue()}
+    assert len(sent) == 1 and q["r01"]["status"] == "done"
+    assert q["r02"]["status"] == q["r03"]["status"] == "queued" and ("r02", "queued") in told
+    assert q["r02"]["at"] >= time.time() + 3 * 3600 - 60 and q["r03"]["at"] >= q["r02"]["at"] + 3 * 3600 - 60
+

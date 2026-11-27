@@ -73,7 +73,7 @@ used on the channel. The credit line and stream link are always added by ShortsM
 
 **Hook & title style** (in step 2, saved per channel):
 * Hook types (curiosity, reaction, quote, chat, funny, shock, question, roast), free instructions, hooks you
-  like, hashtags to always / never use, banned words, longest hook.
+  like, fixed hashtags for YouTube and (max 5) for Instagram, hashtags never to use, banned words, longest hook.
 * **Learn from past titles & tags:** the channel's public Shorts and videos with view counts, plus the tags of
   the most viewed ones, are read with yt-dlp and cached for 7 days (`data/research/`). Add up to 3 other
   channel links to learn from them too. **Study channel now** shows what was found.
@@ -121,7 +121,28 @@ Google may use prompts to improve its products.
   box ▾ lists 5 options; **Captions** turns the burned-in captions on/off. A new hook appears in the
   video after **Re-render**. Hooks you type yourself are always kept.
 
+## How a Short starts
+Most viewers swipe away in the first seconds, so by default (step 2, all can be switched off):
+* **Start close to the key moment:** a new Short begins about 5 s before it and is at most 30 s long (at least
+  15 s; 10 s after the moment are always kept). A re-render keeps the times you gave it.
+* **Teaser:** 1.5 s of the moment play first, then the clip, with a short white flash between them.
+
+## Titles and hashtags
+Gemini is asked for titles that say what happens. A generic title ("... Ka Reaction Dekho") or one almost like an
+earlier one is **held** in an automatic batch, with a Yes / No question.
+
+Each channel's style has **fixed hashtags for YouTube** and **for Instagram**. They are used exactly as typed; free
+places (`#shorts` / `#reels` plus 4) get tags for the clip, without ones that fit every video (`viral`,
+`trending`...). Instagram gets at most 5: with 5 fixed ones, `#reels` is left out. An older "always use" list is
+copied into both fields. Saved tags apply to new Shorts and to **New hooks & titles**.
+
+No hashtag appears twice on a post: a clip tag equal to a fixed one is skipped (its place goes to another tag), and
+titles and caption lines carry none, so `#shorts` is only on the description's hashtag line.
+
 ## Posting to YouTube & Instagram
+**Limits** (under *Posting queue*, per platform; default 2 a day, 4 h apart) apply to every post. A post that
+doesn't fit, or was missed while the app was closed, moves to the next free time.
+
 Nothing is posted unless you press **Post** on a Short, or tick **After rendering, post
 automatically** before making a batch. You confirm both. If Gemini is on but fails for a Short in an
 automatic batch, that Short is **held**: a Yes / No box asks whether to post it with template text. A re-render
@@ -166,7 +187,7 @@ live face tracking for the split layout's webcam, posting stats (views and likes
 into the app.
 
 ## Tests
-`.venv\Scripts\python -m pytest tests` runs 61 offline tests: segment index parsing, crop geometry
+`.venv\Scripts\python -m pytest tests` runs 69 offline tests: segment index parsing, crop geometry
 for every layout, webcam-box search, caption clean-up, emoji hooks, hooks and hashtags, API safety,
 the nudity blur (rules, region clipping, filter graphs, a real ffmpeg render), the channel style, Gemini model fallback, held auto-posts,
 and posting against fake YouTube / Instagram servers (including the daily-upload-limit wait).

@@ -48,7 +48,7 @@ def test_hooks_come_from_the_moment():
     assert "I WAS HERE" not in opts                         # pronoun chant is not a subject
     assert all(meta.has_emoji(h) for h in m["hook_options"]) and len(m["hook_options"]) >= 3
     assert m["context"] == {"chat_subject": "NIKO", "chat_word": "WTF", "game": "GTA 6"}
-    assert m["yt_title"].endswith("#shorts") and "Gta 6" not in m["yt_title"]
+    assert "#" not in m["yt_title"] and "Gta 6" not in m["yt_title"]
 
 
 def test_hooks_avoid_what_the_channel_already_used():

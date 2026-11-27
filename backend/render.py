@@ -180,7 +180,14 @@ def render(src: dict, clip_start: float, clip_end: float, layout: str, det: dict
         graph += ";" + pre2
         out_label = l2[0]
     vf = graph + f";[{out_label}]fps={fps}"
-    dur = clip_end - clip_start
+    clip_dur = clip_end - clip_start
+    teaser = opts.get("_teaser")               # (from, to) inside the clip, played first
+    dur = clip_dur + (teaser[1] - teaser[0] if teaser else 0.0)     # length of the finished Short
+    if teaser:                 # cut the finished picture into [moment] + [whole clip], with a short white flash
+        a, b = teaser
+        vf += (f"[all];[all]split[t0][t1];[t0]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS[tz];"
+               f"[t1]setpts=PTS-STARTPTS,fade=t=in:st=0:d=0.15:color=white[main];"
+               f"[tz][main]concat=n=2:v=1:a=0")
     hook = opts.get("_hook_png")
     if hook:                   # hook with emoji, drawn by Pillow: overlay it centred at the hook position
         hidx = 2 if src.get("audio") else 1
@@ -196,20 +203,30 @@ def render(src: dict, clip_start: float, clip_end: float, layout: str, det: dict
     enc = encoder()
     vf += ",format=nv12[v]" if enc == "h264_qsv" else ",format=yuv420p[v]"
     cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
-           "-ss", f"{clip_start - src['video_t0']:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(src["video"])]
+           "-ss", f"{clip_start - src['video_t0']:.3f}", "-t", f"{clip_dur:.3f}", "-i", os.path.abspath(src["video"])]
     if src.get("audio"):
-        cmd += ["-ss", f"{clip_start - src['audio_t0']:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(src["audio"])]
+        cmd += ["-ss", f"{clip_start - src['audio_t0']:.3f}", "-t", f"{clip_dur:.3f}", "-i", os.path.abspath(src["audio"])]
     if hook:
         cmd += ["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", os.path.abspath(hook["path"])]
     amap = "1:a:0" if src.get("audio") else "0:a:0?"
+    loud = "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000"
+    if teaser:                 # the same cut for the sound; tiny fades so the joins don't click
+        a, b = teaser
+        ain = "1:a:0" if src.get("audio") else "0:a:0"
+        vf += (f";[{ain}]asplit[s0][s1];[s0]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS,"
+               f"afade=t=out:st={b - a - 0.05:.3f}:d=0.05[az];[s1]asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.05[am];"
+               f"[az][am]concat=n=2:v=0:a=1,{loud}[a]")
+        amap = "[a]"
     cmd += ["-filter_complex", vf, "-map", "[v]", "-map", amap]
     if enc == "h264_qsv":
         cmd += ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(opts.get("quality", 21)),
                 "-look_ahead_depth", "0"]
     else:
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(opts.get("quality", 21))]
-    cmd += ["-profile:v", "high", "-g", str(fps * 2),
-            "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000", "-c:a", "aac", "-b:a", "128k",
+    cmd += ["-profile:v", "high", "-g", str(fps * 2)]
+    if not teaser:             # with a teaser the loudness filter is already inside the graph
+        cmd += ["-af", loud]
+    cmd += ["-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart", "-t", f"{dur:.3f}", os.path.abspath(out_path)]
     log(f"Rendering {p['layout']} ({enc})...")
     r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
