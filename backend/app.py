@@ -15,10 +15,11 @@ from pathlib import Path
 
 import tools  # noqa: F401  (ffmpeg/deno on PATH)
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import bumpers
 import pipeline
 import publish
 import requests
@@ -49,8 +50,11 @@ async def local_only(request: Request, call_next):
     """Only this computer's own page may call the API (blocks other websites / DNS rebinding)."""
     if (request.headers.get("host") or "") not in ALLOWED_HOSTS:
         return JSONResponse({"detail": "bad host"}, status_code=403)
-    if request.method in ("POST", "DELETE") and "application/json" not in (request.headers.get("content-type") or ""):
-        return JSONResponse({"detail": "json only"}, status_code=415)
+    # JSON only (the intro / outro upload: raw bytes). Another website can't send either without a CORS preflight.
+    wanted = "application/octet-stream" if request.url.path == "/api/bumpers" else "application/json"
+    if request.method in ("POST", "DELETE") and wanted not in (request.headers.get("content-type") or ""):
+        return JSONResponse({"detail": "json only" if wanted == "application/json" else "file upload only"},
+                            status_code=415)
     return await call_next(request)
 
 
@@ -152,6 +156,9 @@ class Options(BaseModel):
     tight_start: bool = True           # new Shorts start close to the key moment
     max_len: float = 30.0              # longest new Short in seconds (with tight_start); 0 = no limit
     teaser: bool = True                # play ~1.5 s of the key moment first
+    intro: str = ""                    # file name from data/bumpers shown before the Short; "" = none
+    outro: str = ""                    # same, after the Short
+    ig_audio: dict | None = None       # Instagram song for new Shorts (publish.clean_audio); None = no song
     # {"youtube": bool, "instagram": bool, "every_hours": float (0.5 = 30 min), "start": unix|None (first post),
     #  "times": {clip_key: unix} (custom time per Short), "privacy": ..., "category": ...}
     auto_post: dict | None = None
@@ -185,7 +192,34 @@ class Options(BaseModel):
         d["max_words"] = max(1, min(6, d["max_words"]))
         d["hook_secs"] = max(0.0, min(60.0, d["hook_secs"]))
         d["max_len"] = max(0.0, min(180.0, d["max_len"]))
+        d["intro"], d["outro"] = bumpers.valid_name(d["intro"]), bumpers.valid_name(d["outro"])
+        d["ig_audio"] = publish.clean_audio(d["ig_audio"])
         return d
+
+
+def _check_bumpers(opts: dict) -> dict:
+    """Say at once if a chosen intro / outro file is gone, instead of failing every Short later."""
+    try:
+        for k in ("intro", "outro"):
+            bumpers.path_of(opts.get(k))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return opts
+
+
+@app.get("/api/bumpers")
+def list_bumpers():
+    return {"files": bumpers.listing(), "folder": str(bumpers.DIR), "max_secs": bumpers.MAX_SECS,
+            "image_secs": bumpers.IMAGE_SECS}
+
+
+@app.post("/api/bumpers")
+async def add_bumper(name: str, request: Request):
+    """Upload an intro / outro file (the request body is the file itself)."""
+    try:
+        return await bumpers.save(name, request.stream())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 class MakeBody(BaseModel):
@@ -203,7 +237,7 @@ def make(body: MakeBody):
     clips = [by_key[k] for k in body.keys if k in by_key]
     if not clips:
         raise HTTPException(400, "Select at least one clip")
-    return {"job_id": pipeline.start_job(_video(res), clips, body.options.clean())}
+    return {"job_id": pipeline.start_job(_video(res), clips, _check_bumpers(body.options.clean()))}
 
 
 class Rerender(BaseModel):
@@ -299,7 +333,7 @@ def rerender(body: Rerender):
     if body.remember_layout and m.get("channel_id"):
         pipeline.save_channel_layout(m["channel_id"], det, clip["layout"])
     opts = body.options.clean() if body.options else (m.get("opts") or Options().clean())
-    opts = {**opts, "auto_post": None}          # a re-render never posts by itself
+    opts = _check_bumpers({**opts, "auto_post": None})          # a re-render never posts by itself
     return {"job_id": pipeline.start_job(_video(res), [clip], opts)}
 
 
@@ -352,6 +386,73 @@ def rewrite(video_id: str, key: str, body: Rewrite):
     return {"hook": m["hook"], "hook_options": m["hook_options"], "hook_edited": bool(m.get("hook_edited")),
             "texts": m["texts"], "opts": m["opts"], "note": m.get("note", ""), "held": m.get("held"),
             "kept": m.get("kept")}
+
+
+# --------------------------------------------------------------------------- #
+# Instagram songs: trending / search, and the choice on finished Shorts
+# --------------------------------------------------------------------------- #
+@app.get("/api/ig/audio")
+def ig_songs(kind: str = "music", q: str = "", after: str = ""):
+    try:
+        return publish.instagram_audio(kind, q, after)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)[:300])
+
+
+@app.get("/api/ig/audio/{audio_id}")
+def ig_song(audio_id: str):
+    try:
+        return publish.instagram_audio_track(audio_id)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)[:300])
+
+
+@app.get("/api/ig/audio/{audio_id}/preview")
+def ig_song_preview(audio_id: str):
+    """The sound file itself, for the page's player."""
+    try:
+        data = publish.instagram_audio_preview(audio_id)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)[:300])
+    return Response(data, media_type="audio/mp4")
+
+
+@app.get("/api/ig/audio/{audio_id}/reels")
+def ig_song_reels(audio_id: str):
+    """How many Reels use the song (from its public Instagram page)."""
+    try:
+        return publish.instagram_reel_count(audio_id)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)[:300])
+
+
+class SongBody(BaseModel):
+    ig_audio: dict | None              # None = no song
+
+
+def _song(body: SongBody) -> dict | None:
+    song = publish.clean_audio(body.ig_audio)
+    if body.ig_audio is not None and not song:
+        raise HTTPException(400, "That isn't an Instagram song")
+    return song
+
+
+@app.post("/api/outputs/{video_id}/audio")
+def save_song_all(video_id: str, body: SongBody):
+    if not _VID.match(video_id):
+        raise HTTPException(404, "Unknown stream")
+    song = _song(body)
+    return {"keys": pipeline.set_audio_all(video_id, song), "ig_audio": song}
+
+
+@app.post("/api/outputs/{video_id}/{key}/audio")
+def save_song(video_id: str, key: str, body: SongBody):
+    song = _song(body)
+    try:
+        pipeline.set_audio(video_id, key, song)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Unknown Short")
+    return {"ig_audio": song}
 
 
 # --------------------------------------------------------------------------- #

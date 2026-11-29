@@ -7,17 +7,21 @@ Secrets live in ShortsMaker's secrets\ folder (git-ignored; never shown in the U
 
 YouTube  (YouTube Data API v3): resumable upload, then the cover as the Short's thumbnail. Scheduling
          uses YouTube's own publishAt, so it works even when this PC is off.
-Instagram (Instagram API with Facebook Login): local files can be uploaded only this way
+Instagram (Instagram API with Facebook Login): local files are uploaded this way
          ("resumable upload": graph.facebook.com container -> rupload.facebook.com bytes -> poll ->
          media_publish). The Instagram-Login variant needs a public video URL, which we don't have.
          Instagram has no scheduling in the API, so scheduled Reels wait in our queue and are posted
          by this app at their time (the app must be running then).
+         A song picked from Instagram's trending list or search is attached to the Reel (Audio API).
+         Instagram does that only for a video it downloads itself, so such a Reel goes by a temporary
+         public link instead of an upload (tunnel.py).
 Nothing is posted unless the user presses Post or switched on auto-posting for a batch.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import traceback
@@ -27,6 +31,7 @@ from pathlib import Path
 
 import requests
 
+import tunnel
 from tools import DATA, ROOT
 
 SECRETS = ROOT / "secrets"
@@ -229,15 +234,173 @@ def instagram_limit() -> dict | None:
         return None
 
 
-def instagram_upload(short: Path, caption: str, thumb_offset_ms: int | None = None, log=lambda m: None,
-                     poll_every: float = 15.0, max_wait: float = 900.0, retry_wait: float = 20.0) -> dict:
+# --------------------------------------------------------------------------- #
+# Instagram songs (Meta's Audio API): trending list and search. A Short keeps the chosen song in meta.json
+# ("ig_audio"); Instagram adds it when the Reel is posted, so the video file never changes. The API has no
+# start time or trim, only the two volumes. YouTube has nothing like it.
+# --------------------------------------------------------------------------- #
+AUDIO_KINDS = ("music", "original_sound")
+SONG_VOLUME = 20                                  # default: under the streamer's voice
+_IG_PAGE = "https://www.instagram.com/"
+
+
+def _audio_call(path: str, **params) -> dict:
     c = _read("instagram.json")
     if not c:
         raise RuntimeError("Instagram is not connected")
-    tok, ig = c["page_token"], c["ig_user_id"]
-    params = {"media_type": "REELS", "upload_type": "resumable", "caption": caption[:2200], "access_token": tok}
-    if thumb_offset_ms is not None:
-        params["thumb_offset"] = str(int(thumb_offset_ms))
+    try:
+        return _graph("GET", path, params={**params, "user_id": c["ig_user_id"], "access_token": c["page_token"]})
+    except requests.RequestException:
+        # the original text holds the request address, and with it the token
+        raise RuntimeError("Could not reach Instagram. Check the internet connection and try again.") from None
+
+
+def _track(a: dict, kind: str) -> dict:
+    link = str(a.get("on_platform_audio_preview_link") or "")
+
+    def web(key):
+        v = str(a.get(key) or "")
+        return v if v.startswith("https://") else ""
+    return {"id": str(a.get("audio_id") or ""), "title": str(a.get("title") or "Untitled")[:200],
+            "artist": str(a.get("display_artist") or a.get("ig_username") or "")[:200],
+            "kind": a.get("audio_type") if a.get("audio_type") in AUDIO_KINDS else kind,
+            "secs": round(float(a.get("duration_in_ms") or 0) / 1000, 1),
+            "link": link if link.startswith(_IG_PAGE) else "",
+            "preview": web("download_url"),       # temporary address for listening only: never stored
+            "cover": web("cover_artwork_thumbnail_uri")}
+
+
+def instagram_audio(kind: str = "music", query: str = "", after: str = "") -> dict:
+    """Trending (empty query) or searched songs: {"tracks": [...], "after": next page's cursor or ""}."""
+    kind = kind if kind in AUDIO_KINDS else "music"
+    params = {"audio_type": kind}
+    if query.strip():
+        params["search_query"] = query.strip()[:100]
+    if after:
+        params["after"] = after[:500]
+    r = _audio_call("ig_audio", **params)
+    tracks = [t for t in (_track(a, kind) for a in r.get("audio") or []) if t["id"].isdigit()]
+    return {"tracks": tracks, "after": ((r.get("paging") or {}).get("cursors") or {}).get("after") or ""}
+
+
+def instagram_audio_track(audio_id: str) -> dict:
+    """One song, with a fresh preview address (they expire)."""
+    if not re.fullmatch(r"[0-9]{1,30}", audio_id):       # it becomes part of the API address
+        raise ValueError("bad song id")
+    try:
+        return _track(_audio_call(audio_id), "music")
+    except RuntimeError as exc:
+        if "Unsupported get request" not in str(exc):
+            raise
+        # a real song, but one Meta keeps to its own app
+        raise RuntimeError("Instagram doesn't give this song to outside apps, so ShortsMaker can't add it. To use "
+                           "it, post the Short from the Instagram app with this song.") from None
+
+
+def instagram_audio_preview(audio_id: str) -> bytes:
+    """A song's preview file, downloaded by us: Instagram's file server redirects some of them with
+    Cross-Origin-Resource-Policy: same-origin, so a browser refuses to play them on our page."""
+    url = instagram_audio_track(audio_id)["preview"]
+    if not url:
+        raise RuntimeError("Instagram gives no preview for this sound")
+    try:
+        r = requests.get(url, timeout=60)
+        r.raise_for_status()
+    except requests.RequestException:
+        raise RuntimeError("Could not download the preview from Instagram") from None
+    return r.content
+
+
+# How many Reels use a song. The API doesn't say; the song's public Instagram page does, in its description
+# ("104K reels - Listen to ..."). Read without any login or token, only for songs on screen, two at a time,
+# and kept for some hours. Pages of original sounds don't carry the number.
+REELS_KEEP = 6 * 3600
+REELS_PAUSE = 30 * 60            # Instagram turned a request away: ask nothing more for this long
+_REELS_TEXT = re.compile(rb'property="og:description" content="([0-9][0-9.,]*)\s?([KMB]?) reels? ')
+_reels: dict[str, tuple[float, dict]] = {}
+_reels_gate = threading.Semaphore(2)
+_reels_paused_until = 0.0
+
+
+def instagram_reel_count(audio_id: str) -> dict:
+    """{"reels": "104K", "count": 104000}, or "" and None when the page doesn't say."""
+    global _reels_paused_until
+    if not re.fullmatch(r"[0-9]{1,30}", audio_id):       # it becomes part of the page address
+        raise ValueError("bad song id")
+    kept = _reels.get(audio_id)
+    if kept and time.time() - kept[0] < REELS_KEEP:
+        return kept[1]
+    with _reels_gate:
+        refused = "Instagram isn't giving reel counts right now. Try again later."
+        if time.time() < _reels_paused_until:
+            raise RuntimeError(refused)
+        head, found = b"", None
+        try:
+            with requests.get(f"{_IG_PAGE}reels/audio/{audio_id}/", headers={"Accept-Language": "en-US"},
+                              timeout=20, stream=True) as r:
+                if r.status_code in (401, 403, 429) or "/accounts/login" in r.url:
+                    _reels_paused_until = time.time() + REELS_PAUSE
+                    raise RuntimeError(refused)
+                r.raise_for_status()
+                for chunk in r.iter_content(16384):     # the number is near the top: no need for the rest
+                    head += chunk
+                    found = _REELS_TEXT.search(head)
+                    if found or b"</head>" in head or len(head) > 400_000:
+                        break
+        except requests.RequestException:
+            raise RuntimeError("Could not read the song's Instagram page") from None
+    out = {"reels": "", "count": None}
+    if found:
+        number, unit = found.group(1).decode(), found.group(2).decode()
+        try:
+            count = round(float(number.replace(",", "")) * {"": 1, "K": 1e3, "M": 1e6, "B": 1e9}[unit])
+            out = {"reels": number + unit, "count": count}
+        except ValueError:
+            pass
+    _reels[audio_id] = (time.time(), out)
+    return out
+
+
+def clean_audio(a) -> dict | None:
+    """The song choice as stored on a Short or sent with a batch; None = no (usable) song."""
+    if not isinstance(a, dict) or not re.fullmatch(r"[0-9]{1,30}", str(a.get("id") or "")):
+        return None
+
+    def number(key, default, low, high):
+        try:
+            return max(low, min(high, float(a.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    link = str(a.get("link") or "")
+    return {"id": str(a["id"]), "title": str(a.get("title") or "Untitled")[:200],
+            "artist": str(a.get("artist") or "")[:200],
+            "kind": a.get("kind") if a.get("kind") in AUDIO_KINDS else "music",
+            "secs": round(number("secs", 0, 0, 36000), 1), "link": link if link.startswith(_IG_PAGE) else "",
+            "music_volume": int(round(number("music_volume", SONG_VOLUME, 1, 100))),
+            "video_volume": int(round(number("video_volume", 100, 1, 100)))}
+
+
+class _ProcessingFailed(RuntimeError):
+    """Instagram gave up on a video it was preparing."""
+
+
+def _wait_ready(container: str, tok: str, log, poll_every: float, max_wait: float, note: str) -> None:
+    t0 = time.time()
+    while True:
+        st = _graph("GET", container, params={"fields": "status_code,status", "access_token": tok})
+        code = st.get("status_code")
+        if code == "FINISHED":
+            return
+        if code in ("ERROR", "EXPIRED"):
+            raise _ProcessingFailed(f"Instagram could not process the video: {st.get('status') or code}{note}")
+        if time.time() - t0 > max_wait:
+            raise RuntimeError("Instagram is still processing after 15 min; try again later")
+        log(f"Instagram: processing ({int(time.time() - t0)} s)...")
+        time.sleep(poll_every)
+
+
+def _upload_file(ig: str, params: dict, short: Path, tok: str, log, retry_wait: float) -> str:
+    """Send the file itself to Instagram (no song). Returns the container."""
     size = short.stat().st_size
 
     def send(container):
@@ -250,7 +413,7 @@ def instagram_upload(short: Path, caption: str, thumb_offset_ms: int | None = No
     container, r = None, None
     for attempt in range(3):
         if attempt != 1:
-            container = _graph("POST", f"{ig}/media", params=params)["id"]
+            container = _graph("POST", f"{ig}/media", params={**params, "upload_type": "resumable"})["id"]
         log("Instagram: uploading video..." if attempt == 0 else f"Instagram: upload retry {attempt}...")
         r = send(container)
         if r.status_code < 400:
@@ -260,25 +423,81 @@ def instagram_upload(short: Path, caption: str, thumb_offset_ms: int | None = No
     if r.status_code >= 400:
         raise RuntimeError(f"Instagram upload failed after 3 tries: {r.text[:300]}. The file itself is fine. "
                            "If Instagram removed this clip before, it may refuse it again; try another Short.")
-    t0 = time.time()
-    while True:
-        st = _graph("GET", container, params={"fields": "status_code,status", "access_token": tok})
-        code = st.get("status_code")
-        if code == "FINISHED":
-            break
-        if code in ("ERROR", "EXPIRED"):
-            raise RuntimeError(f"Instagram could not process the video: {st.get('status') or code}")
-        if time.time() - t0 > max_wait:
-            raise RuntimeError("Instagram is still processing after 15 min; try again later")
-        log(f"Instagram: processing ({int(time.time() - t0)} s)...")
-        time.sleep(poll_every)
+    return container
+
+
+def _fetched_by_instagram(ig: str, params: dict, short: Path, tok: str, log, poll_every: float, max_wait: float,
+                          retry_wait: float, note: str) -> str:
+    """Let Instagram download the video through a temporary link (the only way a song gets attached).
+    Returns the container, ready to publish."""
+    for attempt in range(3):
+        with tunnel.public_link(short, log) as link:
+            log("Instagram: fetching the video..." if attempt == 0 else f"Instagram: fetch retry {attempt}...")
+            try:
+                container = _graph("POST", f"{ig}/media", params={**params, "video_url": link})["id"]
+            except RuntimeError as exc:                      # e.g. the song is refused: no use trying again
+                raise RuntimeError(f"{exc}{note}") from exc
+            try:
+                _wait_ready(container, tok, log, poll_every, max_wait, note)
+                return container                             # Instagram has the video: the link can close
+            except _ProcessingFailed:
+                if attempt == 2:
+                    raise
+        time.sleep(retry_wait)
+
+
+def _song_linked(media_id: str, tok: str, log, poll_every: float) -> bool | None:
+    """Does the published Reel carry a song ("audio_id")? None = couldn't ask."""
+    answered = False
+    for attempt in range(4):
+        if attempt:
+            time.sleep(poll_every)
+        log("Instagram: checking the song on the Reel...")
+        try:
+            r = _graph("GET", media_id, params={"fields": "audio_id", "access_token": tok})
+        except Exception:
+            continue
+        if r.get("audio_id"):
+            return True
+        answered = True
+    return False if answered else None
+
+
+def instagram_upload(short: Path, caption: str, thumb_offset_ms: int | None = None, log=lambda m: None,
+                     poll_every: float = 15.0, max_wait: float = 900.0, retry_wait: float = 20.0,
+                     audio: dict | None = None) -> dict:
+    """Without a song the file is uploaded. audio: a clean_audio() song to attach; Instagram then has to fetch
+    the video itself (see tunnel.py). If Instagram refuses the song, the post fails (it is not sent without it).
+    "song_linked" in the result says whether the published Reel really carries one."""
+    c = _read("instagram.json")
+    if not c:
+        raise RuntimeError("Instagram is not connected")
+    tok, ig = c["page_token"], c["ig_user_id"]
+    if audio and audio.get("kind") == "original_sound":
+        # seen live: such a Reel is published, but not linked to the sound; better not to post it at all
+        raise RuntimeError(f'Instagram does not link a Reel to an original sound ("{audio["title"]}"). Nothing was '
+                           "posted: choose a Music song (or paste its link) on the Short, then post again.")
+    params = {"media_type": "REELS", "caption": caption[:2200], "access_token": tok}
+    if thumb_offset_ms is not None:
+        params["thumb_offset"] = str(int(thumb_offset_ms))
+    if audio:
+        params["audio_configuration"] = json.dumps({"audio_id": audio["id"], "audio_volume": audio["music_volume"],
+                                                    "video_volume": audio["video_volume"]})
+        note = f' (The song "{audio["title"]}" was attached. If this keeps failing, choose another song or None.)'
+        container = _fetched_by_instagram(ig, params, short, tok, log, poll_every, max_wait, retry_wait, note)
+    else:
+        container = _upload_file(ig, params, short, tok, log, retry_wait)
+        _wait_ready(container, tok, log, poll_every, max_wait, "")
     media_id = _graph("POST", f"{ig}/media_publish", params={"creation_id": container, "access_token": tok})["id"]
     link = None
     try:
         link = _graph("GET", media_id, params={"fields": "permalink", "access_token": tok}).get("permalink")
     except Exception:
         pass
-    return {"id": media_id, "url": link}
+    out = {"id": media_id, "url": link}
+    if audio:
+        out["song_linked"] = _song_linked(media_id, tok, log, poll_every)
+    return out
 
 
 # =========================================================================== #
@@ -435,6 +654,7 @@ def _post_one(it: dict, outputs: Path, on_done) -> None:
 
     def log(msg):
         _update(it["id"], message=msg)
+    note = ""
     if it["platform"] == "youtube":
         title = texts.get("yt_title") or m.get("hook") or "Stream highlight"
         res = youtube_upload(d / "short.mp4", d / "cover.jpg", title, texts.get("yt_description") or "",
@@ -442,10 +662,22 @@ def _post_one(it: dict, outputs: Path, on_done) -> None:
                              publish_at=s.get("publish_at"), category=s.get("category", "gaming"), log=log)
         status = "scheduled" if res.get("publish_at") else "done"
     else:
-        res = instagram_upload(d / "short.mp4", texts.get("ig_caption") or "", s.get("thumb_offset_ms", 1200), log=log)
+        cover_ms = 1200 + int(round(float(m.get("intro_secs") or 0) * 1000))     # cover frame: after the intro
+        song = clean_audio(m.get("ig_audio"))           # read now: the choice on the Short at posting time
+        res = instagram_upload(d / "short.mp4", texts.get("ig_caption") or "", s.get("thumb_offset_ms", cover_ms),
+                               log=log, **({"audio": song} if song else {}))
         status = "done"
-    _update(it["id"], status=status, result=res, message="Posted" if status == "done" else "Scheduled on YouTube",
-            finished=time.time())
+        # written down, so "where is the song?" can be answered later
+        if song:
+            res = {**res, "song": song}
+            name = f'“{song["title"]}”'
+            note = {True: f" · song linked: {name} at volume {song['music_volume']}",
+                    False: f" · ⚠ Instagram did not link the song {name}: check the Reel",
+                    None: f" · sent with the song {name}, but the Reel could not be checked"}[res.get("song_linked")]
+        else:
+            note = " · no song was on this Short"
+    _update(it["id"], status=status, result=res,
+            message=("Posted" if status == "done" else "Scheduled on YouTube") + note, finished=time.time())
     on_done(it["video_id"], it["key"], it["platform"], {"status": status, **res, "at": int(time.time())})
 
 

@@ -101,6 +101,34 @@ Most viewers swipe away in the first seconds, so by default (step 2, all can be 
 
 ---
 
+## Intro & Outro (Optional)
+Each Short can have an intro, an outro, both, or neither (the default is neither).
+
+* **New Shorts:** choose **Intro** / **Outro** in step 2. **＋ File** adds your own video (MP4, MOV, WebM, MKV) or picture (JPG, PNG).
+* **One finished Short:** choose on its card and click **Apply intro / outro** (it re-renders that Short). **None** removes it.
+* Videos longer than 15 s are cut and pictures show for 2 s. Other shapes are shown whole on a blurred background. Files are kept in `data\bumpers` (delete them there).
+* A post still waiting in ShortsMaker's queue uploads the file as it is at that time. A Short already uploaded (including one scheduled on YouTube) doesn't change.
+
+---
+
+## Instagram Songs (Trending & Search)
+Pick a song from Instagram's trending list, or search for one, and Instagram adds it to the Reel when you post from ShortsMaker (Meta's [Audio API](https://developers.facebook.com/docs/instagram-platform/content-publishing/audio-api); needs the connected Instagram account).
+
+* **All new Shorts:** **Instagram song (all new Shorts)** in step 2. **Apply to all made Shorts** puts it (or *None*) on the ones already made from that stream.
+* **One Short:** the **Instagram song** box on its card. Changes are saved at once, without a re-render, and the song on the card at posting time is used.
+* **Volumes:** song (default 20) and video (default 100), 1–100. **Preview with video** is only an estimate of Instagram's mix.
+* **Music** or **Original sounds** (from other people's Reels). **▶** plays either in the app. **Only music can be used**, including a licensed song added by its link: an original sound is mixed into the audio but the Reel is not linked to it (tested 29 Nov 2026: music linked 4 of 4 times, original sounds 0 of 3). ShortsMaker lets you listen to original sounds but neither selects nor posts one.
+* **Reel counts:** music tracks show how many Reels use them, and the trending music list is put in that order. The API gives no counts, so they are read from each song's public Instagram page (no login; kept for 6 hours; if Instagram turns a request away, none are asked for 30 minutes). Instagram's terms don't allow automated reading of its pages. Original sounds have no count here.
+* **Reels ↗** opens the sound's Instagram page, with the Reels using it and their views.
+* The trending **Music** list is what Instagram offers to outside apps (largely library music), not the app's own chart, and search finds only part of Instagram's music.
+* **A song that isn't listed:** paste its Instagram link into the search box (in Instagram: open the song → share → copy link). Instagram keeps some songs to its own app: those can't be added from here (post that Short from the Instagram app), and it may still refuse others when you post.
+* The MP4 file never changes and **YouTube gets no song**. The API has no start time or trim, and the list it offers can differ from the Instagram app's.
+* If Instagram refuses the song, or the link below can't be opened, the post fails with the reason; the Reel is not sent without the song.
+* **How it is attached:** Instagram adds a song only to a video it downloads itself (an uploaded file is published without it). So while such a post is prepared, ShortsMaker serves that one video from your PC through a temporary public address (a Cloudflare quick tunnel) and closes it as soon as Instagram has the file. The video passes through Cloudflare. Its program, `cloudflared`, is downloaded into `.venv` on the first song post (about 55 MB, checksum verified). Cloudflare gives no uptime guarantee for quick tunnels.
+* The posting queue then says whether Instagram **linked** the song to the published Reel. Posts without a song are uploaded directly, as before.
+
+---
+
 ## Titles and Hashtags
 Gemini is asked for titles that say what happens. A generic title ("... Ka Reaction Dekho") or one almost like an
 earlier one is **held** in an automatic batch, with a Yes / No question.
@@ -140,7 +168,7 @@ All credentials stay in `secrets\` (ignored by Git) and can be removed anytime w
 .venv\Scripts\python -m pytest tests
 ```
 
-Runs 69 offline tests covering segment-index parsing, layout crop geometry, webcam detection, caption cleanup, hook/hashtag generation, API safety, nudity blur rules and `ffmpeg` rendering, channel style, Gemini model fallback, held auto-posts, and mock YouTube/Instagram uploads.
+Runs 101 offline tests covering Instagram songs (mocked), intro/outro joining and upload checks, segment-index parsing, layout crop geometry, webcam detection, caption cleanup, hook/hashtag generation, API safety, nudity blur rules and `ffmpeg` rendering, channel style, Gemini model fallback, held auto-posts, and mock YouTube/Instagram uploads.
 
 ---
 

@@ -62,6 +62,22 @@
   .short h3 { margin: 0; font-size: 15px; }
   .row2 { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
   .row2 input[type=number] { width: 84px; }
+  /* optional intro / outro */
+  .bumpfield { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); min-width: 0; }
+  .bumpfield > div { display: flex; gap: 6px; }
+  .bumpfield select { flex: 1; min-width: 0; max-width: 220px; }
+  .bumpfield button { white-space: nowrap; }
+  /* Instagram song: the box on the options and on every Short, and the picker */
+  .songbox { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+  .songbox .line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .songbox .name { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+  .songbox label { flex-direction: row; align-items: center; gap: 6px; }
+  .songbox label b { min-width: 26px; font-variant-numeric: tabular-nums; }
+  .songbox input[type=range] { width: 130px; padding: 0; }
+  .songlist { height: min(52vh, 480px); overflow: auto; border-top: 1px solid var(--border); }
+  .songitem { display: flex; gap: 10px; align-items: center; padding: 7px 2px; border-bottom: 1px solid var(--border); }
+  .songitem img, .songitem .noart { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; background: var(--border); display: grid; place-items: center; }
+  .songitem .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .copyrow { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--ink-2); }
   .small { font-size: 12px; padding: 3px 8px; }
   .warn { color: var(--warn); }
@@ -163,6 +179,19 @@
         <label class="row" title="New Shorts start about 5 s before the key moment"><input type="checkbox" id="o_tight" checked> Start close to the key moment</label>
         <label class="row" title="Plays 1.5 s of the key moment first, then the clip"><input type="checkbox" id="o_teaser" checked> Teaser at the start</label>
         <label>Longest Short<select id="o_len"><option value="20">20 s</option><option value="30" selected>30 s</option><option value="45">45 s</option><option value="0">No limit</option></select></label>
+        <div class="bumpfield" title="Your own video or picture, played before each Short"><span>Intro (optional)</span>
+          <div><select id="o_intro" class="bump" aria-label="Intro"></select><button type="button" class="small" data-addbump>＋ File</button></div></div>
+        <div class="bumpfield" title="Your own video or picture, played after each Short"><span>Outro (optional)</span>
+          <div><select id="o_outro" class="bump" aria-label="Outro"></select><button type="button" class="small" data-addbump>＋ File</button></div></div>
+      </div>
+      <div class="muted" id="bumpHelp" style="font-size:12px;margin-top:6px"></div>
+      <input type="file" id="bumpFile" accept=".mp4,.mov,.webm,.mkv,.jpg,.jpeg,.png" hidden>
+      <div style="margin-top:12px">
+        <div id="o_song"></div>
+        <div class="bar" style="margin-bottom:0">
+          <button type="button" class="small" id="songAll" title="Puts the song above (or None) on every Short already made from this stream">Apply to all made Shorts</button>
+          <span class="muted" id="songAllMsg" style="font-size:12px"></span>
+        </div>
       </div>
       <details id="styleBox" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
         <summary style="cursor:pointer;font-weight:600;font-size:13px">Hook &amp; title style <span class="muted" id="styleSummary" style="font-weight:400"></span></summary>
@@ -228,6 +257,22 @@
   <div class="muted" style="font-size:12px;margin-top:4px">These Shorts were set to post automatically, but Gemini failed or the title is weak. Nothing is posted until you say Yes.</div>
   <div id="heldList"></div>
   <div class="bar" style="margin-bottom:0"><span style="margin-left:auto"></span><button id="heldLater" title="They stay waiting; answer on each Short's card">Decide later</button></div>
+</dialog>
+
+<dialog id="songDlg" style="width:660px">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <b>Instagram songs</b> <button class="small" id="sgClose" title="Close">✕</button>
+  </div>
+  <div class="bar">
+    <select id="sgKind" aria-label="Kind of sound"><option value="music">Music</option><option value="original_sound">Original sounds (from Reels)</option></select>
+    <input id="sgQuery" maxlength="300" placeholder="Search a song or artist, or paste an Instagram song link" style="flex:1;min-width:160px">
+    <button class="primary small" id="sgSearch">Search</button>
+    <button class="small" id="sgTrend">🔥 Trending</button>
+  </div>
+  <div class="muted" id="sgMsg" style="font-size:12px;margin-bottom:6px"></div>
+  <div class="songlist" id="sgList"></div>
+  <div class="bar" style="margin-bottom:0"><button class="small" id="sgMore" style="display:none">More songs</button></div>
+  <audio id="sgAudio" preload="none"></audio>
 </dialog>
 
 <dialog id="cropDlg">
@@ -328,7 +373,11 @@ async function postShort(m, el) {
     force = true;
   }
   const t = $(".yt_title", el).value;
-  if (!confirm(`Post "${t}" to ${platforms.join(" & ")}${at ? " at " + new Date(at * 1000).toLocaleString() : " now"}?`)) return;
+  await el.songSaving;
+  const song = platforms.includes("instagram") && el.song.get();
+  if (song && song.kind === "original_sound") return alert(`“${song.title}”\n\n${ORIGINAL_WARN}`);
+  if (!confirm(`Post "${t}" to ${platforms.join(" & ")}${at ? " at " + new Date(at * 1000).toLocaleString() : " now"}?` +
+      (song ? `\n\nInstagram song: “${song.title}” (song ${song.music_volume}, video ${song.video_volume})` : ""))) return;
   await api(`/api/outputs/${SRC.video.id}/${m.key}/texts`, { yt_title: t, yt_description: $(".yt_description", el).value, ig_caption: $(".ig_caption", el).value });
   try {
     const body = { video_id: SRC.video.id, key: m.key, platforms, at, privacy: $(".p_priv", el).value, force };
@@ -452,6 +501,7 @@ async function init() {
   $("#enc").textContent = CFG.encoder === "h264_qsv" ? "Encoder: Intel Quick Sync (GPU)" : "Encoder: CPU (libx264)";
   $("#o_layout").innerHTML += CFG.layouts.map((l) => `<option value="${l.id}">${esc(l.label)}</option>`).join("");
   await loadAccounts().catch(() => {});
+  await loadBumps().catch(() => { $("#bumpHelp").textContent = "Intro / outro needs a restart of ShortsMaker (close it, run run.bat again)."; });
   refreshQueue(false).catch(() => {});
   loadLimits().catch(() => {});
   showHeld().catch(() => {});
@@ -639,12 +689,251 @@ $("#ap_start").onchange = renderCustomTimes;
 $("#ap_every").onchange = renderCustomTimes;
 $$("[data-top]").forEach((b) => b.onclick = () => { SEL = new Set(SRC.clips.slice(0, +b.dataset.top).map((c) => c.key)); renderClips(); });
 
+// ---------------- optional intro / outro (one list of files for the top options and every Short) ----------------
+let BUMPS = { files: [] }, BUMP_TARGET = null;
+function fillBump(sel) {      // keeps the current choice; a card starts with what its Short was made with
+  const cur = sel.options.length ? sel.value : sel.dataset.cur || "";
+  sel.innerHTML = `<option value="">None</option>` +
+    BUMPS.files.map((f) => `<option value="${esc(f.name)}">${f.image ? "🖼" : "🎬"} ${esc(f.name)}</option>`).join("");
+  sel.value = BUMPS.files.some((f) => f.name === cur) ? cur : "";
+}
+async function loadBumps() {
+  $$("select.bump").forEach(fillBump);
+  BUMPS = await api("/api/bumpers");
+  $$("select.bump").forEach(fillBump);
+  $("#bumpHelp").textContent = `Intro / outro: use one, both or none. Videos up to ${BUMPS.max_secs} s (longer ones are cut), pictures show for ${BUMPS.image_secs} s. A long intro makes viewers swipe away, so keep it short.`;
+}
+function addBumpButtons(root) {
+  $$("[data-addbump]", root).forEach((b) => b.onclick = () => { BUMP_TARGET = { sel: $("select", b.parentElement), btn: b }; $("#bumpFile").click(); });
+}
+addBumpButtons(document);
+$("#bumpFile").onchange = async (e) => {
+  const f = e.target.files[0], t = BUMP_TARGET;
+  e.target.value = "";
+  if (!f || !t) return;
+  t.btn.disabled = true; t.btn.textContent = "Adding…";
+  try {
+    const r = await fetch("/api/bumpers?name=" + encodeURIComponent(f.name),
+      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    await loadBumps();
+    t.sel.value = j.name;
+  } catch (err) { alert("Could not add the file: " + err.message); }
+  t.btn.disabled = false; t.btn.textContent = "＋ File";
+};
+
+// ---------------- Instagram songs ----------------
+const SG = { done: null, after: "", query: "", seq: 0, secs: 0, playing: null, take: 0 };
+// Tested 29 Nov 2026: music gets linked to the Reel, original sounds are only mixed into its audio
+const ORIGINAL_WARN = "⚠ Original sound: Instagram does not link a Reel to it (no reach from the sound), so it can't be used. Choose Music, or paste the link of a music song.";
+// The sound's own page on Instagram: how many Reels use it, and their views (the API gives neither)
+const songPage = (t) => t.link || `https://www.instagram.com/reels/audio/${encodeURIComponent(t.id)}/`;
+// Played through the app: the browser refuses some of Instagram's own file addresses
+const previewUrl = (id) => `/api/ig/audio/${encodeURIComponent(id)}/preview`;
+function stopSong() {
+  $("#sgAudio").pause(); SG.playing = null; SG.take++;
+  $$("[data-play]", $("#sgList")).forEach((b) => b.textContent = "▶");
+}
+async function playSong(t, btn) {
+  const was = SG.playing === btn; stopSong();
+  if (was) return;
+  const take = SG.take;
+  SG.playing = btn; btn.textContent = "❚❚";
+  try {
+    $("#sgAudio").src = previewUrl(t.id);
+    await $("#sgAudio").play();
+  } catch {
+    if (take !== SG.take) return;                  // stopped, or another song, since the click
+    stopSong(); $("#sgMsg").textContent = "Can't play this one here. Use “Reels ↗” to hear it on Instagram.";
+  }
+}
+// A song's Instagram link (or its bare number) pasted into the search box
+const songIdIn = (text) => (text.match(/instagram\.com\/(?:reels?\/)?audio\/(\d{5,30})/i) || text.match(/^(\d{8,30})$/) || [])[1];
+const PASTE_HINT = "Song not listed? Paste its Instagram link in the search box (in Instagram: open the song → share → copy link).";
+function songRow(t) {
+  const row = document.createElement("div");
+  row.className = "songitem";
+  row.dataset.id = t.id; row.dataset.kind = t.kind;
+  const playable = t.preview || !t.fromLink;       // looked up by link: we already know if there is a preview
+  const original = t.kind === "original_sound";
+  row.innerHTML = `${t.cover ? `<img src="${esc(t.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="noart">🎵</span>`}
+    <div class="info"><div>${esc(t.title)}</div><div class="muted" style="font-size:12px"><b class="reels"></b>${esc(t.artist)}${t.secs ? " · " + fmt(t.secs) : ""}
+      ${SG.secs && t.secs && t.secs < SG.secs - 0.5 ? `<span class="warn">· shorter than this Short</span>` : ""}</div></div>
+    ${playable ? `<button class="small" data-play title="Listen">▶</button>` : ""}
+    <a class="btn small" href="${esc(songPage(t))}" target="_blank" rel="noopener" title="Open on Instagram: the Reels using it, and their views">Reels ↗</a>
+    <button class="primary small" data-use ${original ? `disabled title="${esc(ORIGINAL_WARN)}"` : ""}>${original ? "No link" : "Use"}</button>`;
+  const play = $("[data-play]", row);
+  if (play) play.onclick = () => playSong(t, play);
+  $("[data-use]", row).onclick = () => closeSongs(t);
+  return row;
+}
+// Fills in how many Reels use each music track (one Instagram page each); sort: then puts the most used first
+async function countReels(seq, sort) {
+  const rows = $$(".songitem", $("#sgList")).filter((r) => r.dataset.kind === "music" && !r.dataset.count);
+  let next = 0, problem = "";
+  const worker = async () => {
+    while (next < rows.length && seq === SG.seq && !problem) {
+      const row = rows[next++];
+      try {
+        const c = await api(`/api/ig/audio/${encodeURIComponent(row.dataset.id)}/reels`);
+        row.dataset.count = c.count ?? -1;
+        $(".reels", row).textContent = c.reels ? `${c.reels} reels · ` : "";
+      } catch (e) { problem = e.message; }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  if (sort && seq === SG.seq) {
+    const count = (r) => Number(r.dataset.count || -1);
+    $$(".songitem", $("#sgList")).sort((a, b) => count(b) - count(a)).forEach((r) => $("#sgList").appendChild(r));
+    $("#sgList").scrollTop = 0;
+  }
+  return problem;
+}
+async function loadSongs(more) {
+  const seq = ++SG.seq, kind = $("#sgKind").value, query = SG.query, linked = songIdIn(query);
+  if (!more) { stopSong(); SG.after = ""; $("#sgList").innerHTML = ""; }
+  $("#sgMore").style.display = "none";
+  $("#sgMsg").textContent = "Loading from Instagram…";
+  try {
+    const r = linked ? { tracks: [{ ...await api(`/api/ig/audio/${linked}`), fromLink: true }], after: "" }
+      : await api(`/api/ig/audio?kind=${kind}&q=${encodeURIComponent(query)}&after=${encodeURIComponent(more ? SG.after : "")}`);
+    if (seq !== SG.seq) return;                    // a newer search has started meanwhile
+    for (const t of r.tracks) $("#sgList").appendChild(songRow(t));
+    SG.after = r.after;
+    $("#sgMore").style.display = r.after && r.tracks.length ? "" : "none";
+    if (!$("#sgList").children.length) {
+      $("#sgMsg").textContent = query ? `Nothing found. ${PASTE_HINT}` : "Instagram returned no songs.";
+      return;
+    }
+    const trending = !query, music = linked ? r.tracks[0].kind === "music" : kind === "music";
+    const heading = linked ? "From your link. Whether Instagram accepts this song is only known when you post: if it refuses, nothing is posted"
+      : query ? `Results for “${query}”. ${PASTE_HINT}`
+      : music ? "Instagram's trending music for outside apps (not the chart in the Instagram app)"
+      : "Trending original sounds. Instagram gives no reel count for these here: use “Reels ↗”";
+    const say = (more) => $("#sgMsg").textContent = `${heading.replace(/\.$/, "")}.${more ? " " + more : ""}`;
+    if (!music) return say(ORIGINAL_WARN);
+    say("Counting reels…");
+    const problem = await countReels(seq, trending);
+    if (seq === SG.seq) say(problem || (trending ? "Most used first." : ""));
+  } catch (e) { if (seq === SG.seq) $("#sgMsg").textContent = e.message; }
+}
+function pickSong(secs) {                          // resolves with the chosen track, or null
+  SG.secs = secs || 0;
+  $("#songDlg").showModal();
+  SG.query = $("#sgQuery").value.trim();
+  loadSongs(false);
+  return new Promise((r) => { SG.done = r; });
+}
+function closeSongs(track) {
+  const done = SG.done; SG.done = null; SG.seq++; stopSong();
+  if ($("#songDlg").open) $("#songDlg").close();
+  if (done) done(track || null);
+}
+$("#sgClose").onclick = () => closeSongs();
+$("#songDlg").oncancel = () => closeSongs();       // Esc
+$("#sgSearch").onclick = () => { SG.query = $("#sgQuery").value.trim(); loadSongs(false); };
+$("#sgQuery").onkeydown = (e) => { if (e.key === "Enter") $("#sgSearch").click(); };
+$("#sgTrend").onclick = () => { $("#sgQuery").value = SG.query = ""; loadSongs(false); };
+$("#sgKind").onchange = () => { SG.query = $("#sgQuery").value.trim(); loadSongs(false); };
+$("#sgMore").onclick = () => loadSongs(true);
+$("#sgAudio").onended = stopSong;
+
+let MIX = null;                                    // the running (or loading) "Preview with video": call it to stop
+function stopMix() { if (MIX) MIX(); }
+// One song box. video + secs: only on a finished Short. onChange(song) runs after a pick, removal or volume change.
+function songBox(slot, start, { title, note, video, secs, onChange }) {
+  let song = start || null;
+  const changed = () => { if (onChange) onChange(song); };
+  const draw = () => {
+    slot.innerHTML = `<div class="songbox">
+      <div class="line"><b>${esc(title)}</b><span class="name">${song ? `🎵 ${esc(song.title)}${song.artist ? ` <span class="muted">· ${esc(song.artist)}</span>` : ""}` : `<span class="muted">None</span>`}</span>
+        <button type="button" class="small" data-s="pick">${song ? "Change…" : "Choose song…"}</button>
+        ${song ? `<button type="button" class="small" data-s="remove">Remove</button>` : ""}</div>
+      ${song ? `<div class="line">
+        <label>Song volume<input type="range" min="1" max="100" data-v="music_volume" value="${song.music_volume}"><b>${song.music_volume}</b></label>
+        <label>Video volume<input type="range" min="1" max="100" data-v="video_volume" value="${song.video_volume}"><b>${song.video_volume}</b></label></div>
+        <div class="line">${video ? `<button type="button" class="small" data-s="mix">▶ Preview with video</button>` : ""}
+          <a href="${esc(songPage(song))}" target="_blank" rel="noopener">Reels &amp; views on Instagram ↗</a><span class="muted saved" style="font-size:12px"></span></div>
+        ${secs && song.secs && song.secs < secs - 0.5 ? `<div class="warn" style="font-size:12px">This song is ${Math.round(song.secs)} s, the Short is ${Math.round(secs)} s. Instagram doesn't say what plays after the song ends.</div>` : ""}
+        ${song.kind === "original_sound" ? `<div class="warn" style="font-size:12px">${ORIGINAL_WARN}</div>` : ""}` : ""}
+      <div class="muted" style="font-size:12px">${esc(note)}</div></div>`;
+    $("[data-s=pick]", slot).onclick = async () => {
+      stopMix();
+      const t = await pickSong(secs);
+      if (!t) return;
+      const { preview, cover, fromLink, ...keep } = t;   // addresses expire: not stored
+      song = { ...keep, music_volume: song ? song.music_volume : 20, video_volume: song ? song.video_volume : 100 };
+      draw(); changed();
+    };
+    const remove = $("[data-s=remove]", slot);
+    if (remove) remove.onclick = () => { stopMix(); song = null; draw(); changed(); };
+    $$("[data-v]", slot).forEach((r) => {
+      r.oninput = () => {
+        song = { ...song, [r.dataset.v]: Number(r.value) };
+        r.nextElementSibling.textContent = r.value;
+        if (MIX && MIX.box === slot) MIX.volumes(song);
+      };
+      r.onchange = changed;
+    });
+    const mix = $("[data-s=mix]", slot);
+    if (mix) mix.onclick = () => previewMix(slot, mix, video, song);
+  };
+  draw();
+  return { get: () => song, set: (s) => { stopMix(); song = s; draw(); },
+           say: (text) => { const x = $(".saved", slot); if (x) x.textContent = text; } };
+}
+// Plays the Short and the song together at the chosen volumes (our guess at Instagram's mix)
+async function previewMix(slot, btn, video, song) {
+  const mine = MIX && MIX.box === slot;
+  stopMix();
+  if (mine) return;
+  const audio = new Audio(previewUrl(song.id));
+  const stop = () => { video.removeEventListener("pause", stop); audio.pause(); video.pause(); video.volume = 1;
+                       btn.textContent = "▶ Preview with video"; MIX = null; };
+  stop.box = slot;
+  stop.volumes = (s) => { audio.volume = s.music_volume / 100; video.volume = s.video_volume / 100; };
+  stop.volumes(song);
+  video.pause(); video.currentTime = 0; video.muted = false;
+  MIX = stop;
+  btn.textContent = "■ Stop preview";
+  try {
+    await audio.play();
+    if (MIX !== stop) return audio.pause();
+    await video.play();
+    video.addEventListener("pause", stop);       // also when the video reaches its end
+  } catch (e) {
+    if (MIX !== stop) return;                    // stopped while it was still loading
+    stop();
+    alert(`Preview failed: ${e.message}\nUse “Reels & views on Instagram” to hear the song.`);
+  }
+}
+
+const SONG_HOW = " While it posts, Instagram fetches that one video through a temporary public link (Cloudflare), closed right after.";
+const NOTE_ALL = "Added by Instagram when a new Short is posted from here, over the whole Reel. YouTube gets no song." + SONG_HOW;
+const NOTE_ONE = "Saved at once, no re-render. Instagram adds it when you post from here (not to Reels already posted, not to YouTube). The preview is only an estimate." + SONG_HOW;
+const OVERALL = songBox($("#o_song"), null, { title: "Instagram song (all new Shorts)", note: NOTE_ALL });
+$("#songAll").onclick = async () => {
+  const cards = $$(".short"), song = OVERALL.get();
+  if (!cards.length) return alert("No finished Shorts for this stream yet. The song above is used for the ones you make.");
+  if (!confirm(song ? `Put “${song.title}” on all ${cards.length} Shorts of this stream? It replaces their songs.`
+                    : `Remove the song from all ${cards.length} Shorts of this stream?`)) return;
+  try {
+    await Promise.all(cards.map((el) => el.songSaving));
+    const r = await api(`/api/outputs/${SRC.video.id}/audio`, { ig_audio: song });
+    SRC.outputs.forEach((m) => { m.ig_audio = r.ig_audio; });
+    $$(".short").forEach((el) => el.song.set(r.ig_audio));
+    $("#songAllMsg").textContent = `Done: ${r.keys.length} Shorts.`;
+  } catch (e) { alert(e.message); }
+};
+
 function options() {
   const hs = Number($("#o_hooks").value);
   return { layout: $("#o_layout").value, caption_mode: $("#o_mode").value, caption_size: Number($("#o_size").value),
            max_words: Number($("#o_words").value), hook: hs >= 0, hook_secs: Math.max(0, hs), fps: Number($("#o_fps").value),
            captions: $("#o_caps").checked, use_channel_layout: $("#o_chan").checked, safety: $("#o_safe").checked,
            tight_start: $("#o_tight").checked, teaser: $("#o_teaser").checked, max_len: Number($("#o_len").value),
+           intro: $("#o_intro").value, outro: $("#o_outro").value, ig_audio: OVERALL.get(),
            auto_post: ($("#ap_yt").checked || $("#ap_ig").checked) ? { youtube: $("#ap_yt").checked, instagram: $("#ap_ig").checked,
              every_hours: Number($("#ap_every").value), privacy: $("#ap_priv").value,
              start: $("#ap_mode").value === "every" ? fromLocalInput($("#ap_start").value) : null,
@@ -670,7 +959,8 @@ $("#makeBtn").onclick = async () => {
     return alert("One of the custom times is in the past.");
   if (ap && !confirm(`These ${keys.length} Shorts will be POSTED automatically to ${[ap.youtube && "YouTube (" + ap.privacy + ")", ap.instagram && "Instagram"].filter(Boolean).join(" and ")}` +
       describeTiming(ap, keys.length) +
-      (ap.instagram ? "\n\nInstagram posts go out only while ShortsMaker is running." : "") + "\n\nContinue?")) return;
+      (ap.instagram ? `\n\nInstagram song: ${OVERALL.get() ? "“" + OVERALL.get().title + "”" : "none"}.` +
+                      "\nInstagram posts go out only while ShortsMaker is running." : "") + "\n\nContinue?")) return;
   try {
     if (STYLE_DIRTY) await saveStyle();
     const r = await api("/api/make", { video_id: SRC.video.id, keys, options: options() }); watch(r.job_id);
@@ -783,6 +1073,14 @@ function renderShorts(list) {
           <button class="small" data-act="blur" title="Draw blur boxes yourself (area + time)">Blur…${(m.manual_blur || []).length ? ` (${m.manual_blur.length})` : ""}</button>
           <button class="primary small" data-act="rerender">Re-render</button>
         </div>
+        <div class="row2">
+          <div class="bumpfield"><span>Intro (this Short)</span>
+            <div><select class="bump b_intro" data-cur="${esc((m.opts || {}).intro || "")}" aria-label="Intro for this Short"></select><button type="button" class="small" data-addbump>＋ File</button></div></div>
+          <div class="bumpfield"><span>Outro (this Short)</span>
+            <div><select class="bump b_outro" data-cur="${esc((m.opts || {}).outro || "")}" aria-label="Outro for this Short"></select><button type="button" class="small" data-addbump>＋ File</button></div></div>
+          <button class="small" data-act="bumps" title="Re-renders this Short with the intro / outro chosen here (None removes it)">Apply intro / outro</button>
+        </div>
+        <div class="songslot"></div>
         <details class="capedit"><summary style="cursor:pointer;font-size:13px">Edit captions${m.captions && m.captions.edited ? " (edited)" : ""} <span class="muted" style="font-size:12px">— fix words Whisper got wrong, then Re-render</span></summary>
           <div class="caplines" style="display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:240px;overflow:auto">
           ${((m.captions || {}).segments || []).map((c, i) => `<div style="display:flex;gap:6px;align-items:center">
@@ -846,6 +1144,17 @@ function bindCard(el, m) {
     $("[data-act=ext]", el).onclick = () => { $(".st", el).value = Math.max(0, Number($(".st", el).value) - 5); };
     $("[data-act=extb]", el).onclick = () => { $(".en", el).value = Number($(".en", el).value) + 5; };
     $("[data-act=rerender]", el).onclick = () => rerender(m, el, {});
+    $("[data-act=bumps]", el).onclick = () => rerender(m, el, {});
+    $$("select.bump", el).forEach(fillBump);
+    addBumpButtons(el);
+    el.songSaving = Promise.resolve();
+    el.song = songBox($(".songslot", el), m.ig_audio, { title: "Instagram song", note: NOTE_ONE, video: $("video", el),
+      secs: m.duration, onChange: (song) => {          // saved in order, so the last change wins
+        el.songSaving = el.songSaving.then(async () => {
+          try { await api(`/api/outputs/${SRC.video.id}/${key}/audio`, { ig_audio: song }); m.ig_audio = song; el.song.say("Saved"); }
+          catch (e) { alert("Could not save the song: " + e.message); }
+        });
+      } });
     $$(".caplines input", el).forEach((i) => i.oninput = () => { el.dataset.capsChanged = "1"; });
     $("[data-act=crop]", el).onclick = () => openCrop(m, el);
     $("[data-act=blur]", el).onclick = () => openBlur(m, el);
@@ -903,7 +1212,8 @@ function bindCard(el, m) {
 async function rerender(m, el, extra) {
   const body = { video_id: SRC.video.id, key: m.key, layout: $(".lay", el).value, hook: $(".hook", el).value,
                  start: Number($(".st", el).value), end: Number($(".en", el).value),
-                 options: { ...(m.opts || {}), captions: $(".capon", el).checked, spicy: $(".spicy", el).checked }, ...extra };
+                 options: { ...(m.opts || {}), captions: $(".capon", el).checked, spicy: $(".spicy", el).checked,
+                            intro: $(".b_intro", el).value, outro: $(".b_outro", el).value }, ...extra };
   if (el.dataset.capsChanged) {
     const segs = (m.captions || {}).segments || [];
     body.captions = $$(".caplines input", el).map((i) => ({ ...segs[+i.dataset.i], text: i.value }));
@@ -971,8 +1281,9 @@ $("#cropApply").onclick = () => {
 let BL = null;
 const bv = () => $("#bVid");
 function openBlur(m, el) {
-  const lead = m.lead || 0;     // the teaser: the clip itself begins this late in the video
-  BL = { m, el, items: (m.manual_blur || []).map((b) => ({ s: +(b.t0 - m.start + lead).toFixed(2), e: +(b.t1 - m.start + lead).toFixed(2), box: [...b.box] })),
+  // the clip itself begins this late in the video: after the intro and the teaser
+  const off = (m.intro_secs || 0) + (m.lead || 0);
+  BL = { m, el, items: (m.manual_blur || []).map((b) => ({ s: +(b.t0 - m.start + off).toFixed(2), e: +(b.t1 - m.start + off).toFixed(2), box: [...b.box] })),
          draft: null, sel: -1 };
   bv().src = `/files/${SRC.video.id}/${m.key}/short.mp4?v=${m.rendered}`;
   bv().currentTime = 0;
@@ -981,10 +1292,11 @@ function openBlur(m, el) {
   // where the scanner was unsure (frame classifier) or blurred something itself: worth a look
   const sf = m.safety || {};
   const jump = (arr, label) => arr.length ? `<div><span class="muted">${label}:</span> ${arr.map((x) =>
-    `<button class="small" data-jump="${+x.t0 + lead}">${(+x.t0 + lead).toFixed(1)}–${(+x.t1 + lead).toFixed(1)} s</button>`).join(" ")}</div>` : "";
+    `<button class="small" data-jump="${+x.t0 + off}">${(+x.t0 + off).toFixed(1)}–${(+x.t1 + off).toFixed(1)} s</button>`).join(" ")}</div>` : "";
   $("#bSus").innerHTML = jump(sf.suspects || [], "Check these moments") + jump(sf.blurred || [], "Auto-blurred") +
     (sf.enabled === false || sf.error ? `<div style="color:var(--warn)">Auto scan didn't run on this Short.</div>` : "") +
-    `<div class="muted">Auto blur misses dark/CGI scenes. Watch the whole Short before posting.</div>`;
+    `<div class="muted">Auto blur misses dark/CGI scenes. Watch the whole Short before posting.</div>` +
+    (m.intro_secs || m.outro_secs ? `<div class="muted">Blurs don't apply to the intro / outro.</div>` : "");
   $$("[data-jump]", $("#bSus")).forEach((b) => b.onclick = () => { bv().pause(); bv().currentTime = Number(b.dataset.jump); });
   drawBlur();
   $("#blurDlg").showModal();
@@ -1067,7 +1379,10 @@ $("#bApply").onclick = () => {
   // video time -> clip time. The first `lead` seconds are the teaser, which shows the clip from `teaser_at`:
   // a box drawn there belongs to that moment (and then covers both places it appears)
   const base = BL.m.start, lead = BL.m.lead || 0, at = BL.m.teaser_at || 0;
-  const spans = BL.items.flatMap((it) => [
+  // first take the intro off the times; anything on the intro or outro is left out (they are your own files)
+  const intro = BL.m.intro_secs || 0, body = lead + (BL.m.end - BL.m.start);
+  const inBody = BL.items.map((it) => ({ s: Math.max(0, it.s - intro), e: Math.min(body, it.e - intro), box: it.box }));
+  const spans = inBody.flatMap((it) => [
     ...(it.s < lead ? [{ s: at + it.s, e: at + Math.min(it.e, lead), box: it.box }] : []),
     ...(it.e > lead ? [{ s: Math.max(it.s, lead) - lead, e: it.e - lead, box: it.box }] : []),
   ]).filter((x) => x.e - x.s > 0.01);

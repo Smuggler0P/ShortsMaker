@@ -20,6 +20,7 @@ import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+import bumpers
 import captions
 import layout as layout_mod
 import meta as meta_mod
@@ -150,6 +151,8 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
         t = time.time()
         src = prefetched.result() if prefetched else fetch_clip(video["url"], s, e, work, log=log)
         timings["download"] = round(time.time() - t, 1)
+        # optional intro / outro, each on its own (checked before the slow steps)
+        intro, outro = bumpers.path_of(opts.get("intro")), bumpers.path_of(opts.get("outro"))
         info = src.get("info") or {}
         channel_id = video.get("channel_id") or info.get("channel_id")
         seek = s - src["video_t0"]
@@ -295,13 +298,24 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
                 log(f"Safety scan failed ({ex}); rendered WITHOUT blur - review before posting")
         if teaser:
             ropts["_teaser"] = teaser
-        r = render_mod.render(src, s, e, lay, det, ass, short, work / "render", ropts, log=log)
-        render_mod.cover(short, min(1.2, out_len / 2), d / "cover.jpg")
+        body = short
+        if intro or outro:      # render the Short aside first; it is encoded once more when joined, so start sharper
+            body = work / "render" / "body.mp4"
+            ropts["quality"] = min(int(opts.get("quality", 21)), 18)
+        r = render_mod.render(src, s, e, lay, det, ass, body, work / "render", ropts, log=log)
+        render_mod.cover(body, min(1.2, out_len / 2), d / "cover.jpg")    # the cover is from the Short itself
+        ends = {"intro_secs": 0.0, "outro_secs": 0.0}
+        if intro or outro:
+            log("Adding intro / outro...")
+            ends = bumpers.join(body, out_len, intro, outro, short, fps=int(opts.get("fps", 30)),
+                                quality=int(opts.get("quality", 21)), log=log)
         timings["render"] = round(time.time() - t, 1)
         timings["total"] = round(time.time() - t_all, 1)
 
         m = {"video": {k: video.get(k) for k in ("id", "title", "channel", "url")}, "channel_id": channel_id,
-             "key": key, "rank": clip.get("rank"), "start": s, "end": e, "duration": round(out_len, 2),
+             "ig_audio": opts.get("ig_audio"),                      # a new Short: the song chosen for the batch
+             "key": key, "rank": clip.get("rank"), "start": s, "end": e,
+             "duration": round(out_len + ends["intro_secs"] + ends["outro_secs"], 2), **ends,
              "lead": round(lead, 2), "teaser_at": teaser[0] if teaser else None,
              "orig_start": clip.get("orig_start", prev.get("orig_start", s)),
              "orig_end": clip.get("orig_end", prev.get("orig_end", e)),
@@ -313,7 +327,10 @@ def make_short(video: dict, clip: dict, opts: dict, log, prefetched: Future | No
              "source": {k: src.get(k) for k in ("width", "height", "fps", "method", "seconds", "bytes")},
              "safety": safety_info, "manual_blur": manual, "note": note, "held": prev.get("held"), "timings": timings, "rendered": int(time.time()), "opts": opts, "posts": prev.get("posts") or {},
              "size_mb": round(short.stat().st_size / 1e6, 1)}
-        _write_texts(d, m)
+        with _meta_lock:
+            if clip.get("key"):          # a re-render keeps the Short's own song, even one changed while rendering
+                m["ig_audio"] = (load_meta(vid, key) or {}).get("ig_audio")
+            _write_texts(d, m)
         meta_mod.remember(hist_key, clip_ref, hook, texts.get("yt_title"))   # later Shorts avoid repeating these
         return m
     finally:
@@ -543,7 +560,8 @@ def rewrite_texts(video: dict, clip: dict, video_id: str, key: str, spicy: bool,
         if not safe.get("enabled") or safe.get("error"):
             return None
         cause = float(m["cause"]) - m["start"] if m.get("cause") is not None else None
-        return _frames(str(d / "short.mp4"), float(m.get("lead") or 0), m["end"] - m["start"], cause, w=360, h=640)
+        begins = float(m.get("intro_secs") or 0) + float(m.get("lead") or 0)     # where the clip starts in the file
+        return _frames(str(d / "short.mp4"), begins, m["end"] - m["start"], cause, w=360, h=640)
     # outside the lock: Gemini can take a while, and posting must be able to update meta.json meanwhile
     texts = new_texts(video, clip, m.get("transcript"), spicy, used, use_ai=(m.get("opts") or {}).get("ai", True),
                       channel_id=m.get("channel_id"), note=note, frames=frames, fresh=fresh, force=force, seed=seed)
@@ -592,6 +610,25 @@ def update_texts(video_id: str, key: str, texts: dict) -> dict:
                     m["texts"].setdefault("sources", {})[k] = "you"
         _write_texts(out_dir(video_id, key), m)
         return m
+
+
+def set_audio(video_id: str, key: str, song: dict | None) -> dict:
+    """The Instagram song of one Short (None = no song). Used when it is posted: no re-render needed."""
+    with _meta_lock:
+        m = load_meta(video_id, key)
+        if not m:
+            raise FileNotFoundError
+        m["ig_audio"] = song
+        _write_texts(out_dir(video_id, key), m)
+        return m
+
+
+def set_audio_all(video_id: str, song: dict | None) -> list[str]:
+    """The same song (or none) for every finished Short of a stream. Returns their keys."""
+    keys = [m["key"] for m in list_outputs(video_id)]
+    for key in keys:
+        set_audio(video_id, key, song)
+    return keys
 
 
 def delete_output(video_id: str, key: str) -> None:
